@@ -61,7 +61,7 @@ function parseModel(buf, p) {
 }
 
 /* parts: [{model, dy, rc, rt, slot}]; colours: [[find, replace], ...] applied to the whole player. */
-function mergeModels(parts, colours) {
+function mergeModels(parts, colours, ambient = 0, contrast = 0) {
   const X = [], Y = [], Z = [], G = [], S = [], seen = new Map();
   const nf = parts.reduce((n, p) => n + p.model.nf, 0);
   const o = {
@@ -104,8 +104,26 @@ function mergeModels(parts, colours) {
   G.forEach((g, i) => { if (g >= 0) o.groups[g].push(i); });
   o.agroups = Array.from({ length: 256 }, () => []);
   o.ag.forEach((g, i) => { if (g >= 0) o.agroups[g].push(i); });
-  lightModel(o);
+  lightModel(o, ambient, contrast);
   return o;
+}
+
+/* A player and a spot effect as one model, so their faces are sorted together as in the client. */
+function joinModels(a, b) {
+  const cat = (T, x, y, shift = 0) => { const r = new T(x.length + y.length); r.set(x); r.set(shift ? y.map(v => v + shift) : y, x.length); return r; };
+  const o = { nf: a.nf + b.nf, nv: a.nv + b.nv, layered: a.layered || b.layered || a.pri[0] !== b.pri[0] };
+  for (const k of ['a', 'b', 'c']) o[k] = cat(Uint16Array, a[k], b[k], a.nv);
+  o.col = cat(Uint16Array, a.col, b.col); o.type = cat(Int8Array, a.type, b.type); o.pri = cat(Uint8Array, a.pri, b.pri);
+  o.tex = cat(Int16Array, a.tex, b.tex); o.uv = cat(Float32Array, a.uv, b.uv); o.lum = cat(Float32Array, a.lum, b.lum);
+  o.slot = cat(Uint8Array, a.slot, b.slot);
+  return o;
+}
+function joinPoses(a, b, up, w, h) {
+  const cat = (T, x, y, f) => { const r = new T(x.length + y.length); r.set(x); r.set(y.map(f), x.length); return r; };
+  return {
+    x: cat(Float32Array, a.x, b.x, v => v * w), y: cat(Float32Array, a.y, b.y, v => v * h - up),
+    z: cat(Float32Array, a.z, b.z, v => v * w), alpha: cat(Int16Array, a.alpha, b.alpha, v => v),
+  };
 }
 
 function textureUV(m, i, uv, at) {
@@ -123,8 +141,8 @@ function textureUV(m, i, uv, at) {
   });
 }
 
-function lightModel(o) {
-  const LX = -30, LY = -50, LZ = -30, AMBIENT = 64, K = (850 * 65) >> 8;
+function lightModel(o, ambient, contrast) {
+  const LX = -30, LY = -50, LZ = -30, AMBIENT = 64 + ambient, K = ((850 + contrast) * 65) >> 8;
   const n = new Float32Array(o.nv * 4), face = new Float32Array(o.nf);
   for (let f = 0; f < o.nf; f++) {
     const a = o.a[f], b = o.b[f], c = o.c[f];

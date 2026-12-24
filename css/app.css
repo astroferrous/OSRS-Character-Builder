@@ -77,8 +77,13 @@ select option { background: #2e2820; }
 .item[aria-pressed=true] { background: #7c1f1b; color: #fff; }
 .more { display: block; margin: 8px auto; }
 
-#emotes { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 4px; }
+#attacks, #spells { display: flex; flex-wrap: wrap; gap: 6px; }
+#pose-lists { margin: 14px 0 8px; }
+#pose-lists .stone { padding: 4px 2px; }
+.poses { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 4px; }
+#specials { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); }
 .emote { display: flex; flex-direction: column; align-items: center; justify-content: end; gap: 2px; padding: 4px 1px; font-size: 16px; line-height: 1; min-height: 72px; }
+.emote span { overflow-wrap: anywhere; }
 .emote img { max-height: 48px; }
 .emote:hover { background: #ffffff18; }
 .emote[aria-pressed=true] { background: #7c1f1b; }

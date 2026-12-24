@@ -6,7 +6,7 @@ Build an Old School RuneScape character from the real in-game models and save it
 |---|---|
 | **Look** | Body type, hair, facial hair, top, sleeves, wrists, bottoms, shoes and every colour in the game's character creator |
 | **Gear** | Search and wear any equippable item, by slot or across all of them |
-| **Pose** | Stand, walk, run or an emote. Pause and drag the slider to choose the exact frame |
+| **Pose** | Stand, walk, run, an emote or a spell, the worn weapon's attacks, and special attacks with their effects. Choosing a special attack puts its weapon on. Pause and drag the slider to choose the exact frame |
 | **Save** | Head and shoulders, full body or the current view, 256 to 2048 pixels, transparent or on a colour. Also copies a link to the character and keeps characters on the device |
 
 Drag to turn the character, scroll or pinch to zoom in on the spot under the mouse or your fingers, and hold Shift while dragging to move it.
@@ -34,15 +34,17 @@ If the build stops with an unknown opcode, the update changed a file format. Com
 
 ## How it works
 
-- `tools/osrscache.py` reads the cache, `tools/models.py` decodes models, animations and sprites, `tools/icons.py` draws the inventory icons, and `tools/build.py` writes `data/` (about 10 MB, of which a visitor downloads only what their character uses).
+- `tools/osrscache.py` reads the cache, `tools/models.py` decodes models, animations and sprites, `tools/icons.py` draws the inventory icons, and `tools/build.py` writes `data/` (about 15 MB, of which a visitor downloads only what their character uses).
 - `js/engine.js` merges, lights, animates and draws the model with the client's own rules, including its face-priority drawing order.
 - `js/app.js` is the page: equipment rules, panels, links and pictures.
 
 ## What isn't exact
 
 - **Weapon stances.** The game server decides how a weapon is held, so the cache doesn't say. `STANCES` in `tools/build.py` matches common weapons by name, and anything else uses the normal stance. Add a line there to fix one.
+- **Attacks and special attacks.** The server picks these too. `tools/attacks.py` matches them to weapons by name, then by weapon category, using the names RuneLite gives the animations. A few pairings are worked out from matching names and lengths (the dragon hasta's special is one), and effect heights are set by eye. Held items with no known attack punch and kick.
+- **Only the character's side.** Projectiles, hits on the target, and spell effects aren't drawn, and a few special attacks (such as the halberds' Sweep) show without an effect.
 - **Newest colours.** The five newest hair colours and six special skin colours are matched to the creator's swatches, because their exact model values are in the client, not the cache.
-- **Left out.** Particle and spot effects, skill cape emotes, and minigame icons that players can't equip. Rings and ammo can be chosen but don't show, the same as in game.
+- **Left out.** Particle effects, skill cape emotes, and minigame icons that players can't equip. Rings and ammo can be chosen but don't show, the same as in game.
 
 ## Rights
 

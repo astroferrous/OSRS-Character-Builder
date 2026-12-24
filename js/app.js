@@ -13,6 +13,7 @@ const SLOT_NAME = Object.fromEntries(SLOTS.map(s => [s[0], s[1]]));
 const STYLES = [['hair', 'Hair', 8], ['jaw', 'Facial hair', 11], ['torso', 'Top', 4], ['arms', 'Sleeves', 6], ['hands', 'Wrists', 9], ['legs', 'Bottoms', 7], ['feet', 'Shoes', 10]];
 const COLOURS = [['hair', 'Hair'], ['torso', 'Top'], ['legs', 'Bottoms'], ['feet', 'Shoes'], ['skin', 'Skin']];
 const STANCE = ['Stand', 'Walk', 'Run'], STANCE_ANIM = [808, 819, 824];
+const LISTS = [['emotes', 'Emotes'], ['specials', 'Special attacks'], ['spells', 'Spells']], FX = 20; // FX: slot number given to effects
 const FRAMES = [['head', 'Head and shoulders'], ['full', 'Full body'], ['view', 'Current view']];
 const BACKS = [['', 'None'], ['#494034', 'Stone'], ['#2b4a6b', 'Blue'], ['#3f5a2a', 'Green'], ['#6b1f1c', 'Red'], ['#4b2f63', 'Purple'], ['#0e0e0c', 'Black'], ['#e8e2d2', 'Parchment']];
 const DIST = 900;
@@ -20,6 +21,7 @@ const DIST = 900;
 const state = { g: 0, s: {}, c: {}, e: {}, p: 's0' };
 const cam = { yaw: 0.35, pitch: 0.12, zoom: 1, cx: 0, cy: 0 };
 let shot = { frame: 'head', back: '' }, slotFilter = null, limit = 90;
+let poseList = 'emotes', effect = null, animId = null;
 let renderer, model = null, anim = null, frame = 0, clock = 0, playing = true, last = 0, dirty = true, job = 0;
 
 /* ------------------------------------------------------------ Build <-> link */
@@ -31,7 +33,8 @@ function defaults() {
   state.s = { hair: find('hair', 'Bald'), jaw: find('jaw', 'Goatee'), torso: find('torso', 'Plain'), arms: find('arms', 'Regular'), hands: find('hands', 'Basic'), legs: find('legs', 'Plain'), feet: find('feet', 'Basic') };
   state.c = { hair: 0, torso: 0, legs: 0, feet: 0, skin: 0 };
 }
-/* g . styles . colours . items . pose, e.g. #0.0-10-18-26-33-36-42.0-0-0-0-0.4151-1127.s0 */
+/* g . styles . colours . items . pose, e.g. #0.0-10-18-26-33-36-42.0-0-0-0-0.4151-1127.s0
+   Poses: s0-s2 stand, walk, run; e<id> emote; c<id> spell; a<n> the weapon's nth attack; x its special; y the shield's. */
 function encode() {
   return [state.g, STYLES.map(s => state.s[s[0]]).join('-'), COLOURS.map(c => state.c[c[0]]).join('-'), Object.values(state.e).join('-'), state.p].join('.');
 }
@@ -43,7 +46,8 @@ function decode(text) {
   s.split('-').forEach((v, i) => { if (STYLES[i] && Data.core.styles[STYLES[i][0]].some(x => x.k[0] === +v)) state.s[STYLES[i][0]] = +v; });
   c.split('-').forEach((v, i) => { if (COLOURS[i] && Data.core.palettes[COLOURS[i][0]][+v] !== undefined) state.c[COLOURS[i][0]] = +v; });
   for (const id of e.split('-')) if (Data.byId.has(+id)) wear(Data.byId.get(+id));
-  if (/^s[0-2]$/.test(p) || Data.core.emotes.some(x => 'e' + x[1] === p)) state.p = p;
+  if (/^(s[0-2]|a\d|x|y)$/.test(p) || Data.core.emotes.some(x => 'e' + x[1] === p) || Data.core.spells.some(x => 'c' + x[1] === p)) state.p = p;
+  fixPose();
   return true;
 }
 
@@ -57,16 +61,52 @@ function wear(item) {
   state.e[item.s[0]] = item.i;
 }
 
+/* ------------------------------------------------------------ Attacks */
+const wearing = slot => Data.byId.get(state.e[slot]);
+const attacks = () => Data.core.attacks[wearing(3)?.a || 0];
+const special = p => Data.core.specials[wearing(p === 'x' ? 3 : 5)?.sp];
+/* A new weapon keeps you attacking, with whatever attacks it has. */
+function fixPose() {
+  if (/^[xy]$/.test(state.p) && !special(state.p)) state.p = 'a0';
+  if (state.p[0] === 'a' && !attacks()[state.p.slice(1)]) state.p = 'a0';
+}
+function poseAnim() {
+  const k = state.p[0], n = +state.p.slice(1);
+  if (k === 's') return { id: stanceAnim(n) };
+  if (k === 'a') return { id: attacks()[n][1 + state.g], once: true };
+  if (k === 'x' || k === 'y') { const s = special(k); return { id: s.a[state.g], fx: s.fx && s.fx[state.g], up: s.h, once: true }; }
+  return { id: n, once: k === 'c' };
+}
+const total = a => a.len.reduce((x, y) => x + Math.max(1, y), 0);
+/* An attack plays once, then the character stands ready until the effect is over. */
+function thenStand(a, stand, wait) {
+  const o = { ...a, len: a.len.slice(), fr: a.fr.slice() };
+  for (let i = 0; wait > 0; i = (i + 1) % stand.fr.length) {
+    const n = Math.min(wait, Math.max(1, stand.len[i]));
+    o.fr.push(stand.fr[i]); o.len.push(n); wait -= n;
+  }
+  return o;
+}
+async function loadEffect(id, up) {
+  const e = Data.core.effects[id];
+  const [m, a] = await Promise.all([Data.model(e.m), Data.anim(e.an)]);
+  return { model: mergeModels([{ model: m, slot: FX, rc: e.rc, rt: e.rt }], [], e.am, e.ct), anim: a, up, w: (e.w ?? 128) / 128, h: (e.h ?? 128) / 128 };
+}
+
 async function buildModel() {
   const mine = ++job, core = Data.core, g = state.g, key = g ? 'f' : 'm', worn = {}, hidden = new Set();
-  const animId = state.p[0] === 'e' ? +state.p.slice(1) : stanceAnim(+state.p[1]);
-  const nextAnim = await Data.anim(animId);
+  const p = poseAnim();
+  const [act, stand, nextEffect] = await Promise.all([Data.anim(p.id), Data.anim(stanceAnim(0)), p.fx ? loadEffect(p.fx, p.up) : null]);
+  const nextAnim = p.once ? thenStand(act, stand, Math.max(40, nextEffect ? total(nextEffect.anim) - total(act) : 0)) : act;
   for (const [slot, id] of Object.entries(state.e)) {
     const it = Data.byId.get(id);
     worn[slot] = it; it.s.slice(1).forEach(s => hidden.add(s));
   }
-  if (nextAnim.l === 0) delete worn[5];   // some emotes put the shield or weapon away
-  if (nextAnim.r === 0) delete worn[3];
+  // Some animations put the shield or weapon away, or swap in the version of it they were made for.
+  for (const [slot, n] of [[5, act.l], [3, act.r]]) {
+    if (n === 0) delete worn[slot];
+    else if (n >= 512) worn[slot] = Data.byId.get(n - 512) || core.held[n - 512] || worn[slot];
+  }
   const kits = {};
   for (const [part, , slot] of STYLES) {
     const s = style(part);
@@ -84,8 +124,10 @@ async function buildModel() {
   const r = core.recolour, swap = [];
   for (const [k] of COLOURS) if (state.c[k]) swap.push([r[k][0], r[k][state.c[k]]]);
   for (const k in core.second) swap.push([core.second[k][0], core.second[k][1][state.c[k]]]);
-  model = mergeModels(wanted, swap);
-  if (anim !== nextAnim) { anim = nextAnim; frame = 0; clock = 0; $('frame').max = anim.fr.length - 1; }
+  model = mergeModels(wanted, swap); effect = nextEffect;
+  if (effect) effect.joined = joinModels(model, effect.model);
+  const nextId = state.p + ':' + p.id;
+  if (animId !== nextId || anim.fr.length !== nextAnim.fr.length) { animId = nextId; anim = nextAnim; frame = 0; clock = 0; $('frame').max = anim.fr.length - 1; }
   $('loading').hidden = true;
   dirty = true; shotSoon();
 }
@@ -94,6 +136,7 @@ function stanceAnim(n) {
   return w && w.p !== undefined ? Data.core.stances[w.p][n] : STANCE_ANIM[n];
 }
 function changed() {
+  fixPose();
   history.replaceState(null, '', '#' + encode());
   paint();
   buildModel().catch(fail);
@@ -114,9 +157,23 @@ function bounds(pose, camera, slots) {
 }
 const fit = () => Math.min(renderer.canvas.height / 265, renderer.canvas.width / 190);
 const viewCam = () => ({ yaw: cam.yaw, pitch: cam.pitch, dist: DIST, cx: cam.cx, cy: cam.cy, scale: fit() * cam.zoom });
-function drawView(now) {
-  renderer.draw(model, model && poseModel(model, anim, frame), viewCam(), now);
+/* The character, with the effect if one is showing at this moment. */
+function scene() {
+  const pose = poseModel(model, anim, frame);
+  if (effect) {
+    let t = clock / 20, i = 0;
+    for (let f = 0; f < frame; f++) t += Math.max(1, anim.len[f]);
+    while (i < effect.anim.fr.length && t >= effect.anim.len[i]) t -= effect.anim.len[i++];
+    if (i < effect.anim.fr.length) return [effect.joined, joinPoses(pose, poseModel(effect.model, effect.anim, i), effect.up, effect.w, effect.h)];
+  }
+  return [model, pose];
 }
+function drawScene(camera, now) {
+  if (!model) return renderer.draw(null);
+  const [m, pose] = scene();
+  renderer.draw(m, pose, camera, now);
+}
+const drawView = now => drawScene(viewCam(), now);
 const moving = () => model && model.tex.some(t => t >= 0 && Data.core.textures[t] && Data.core.textures[t][2]);
 function tick(now) {
   requestAnimationFrame(tick);
@@ -126,6 +183,7 @@ function tick(now) {
     let len = Math.max(1, anim.len[frame]) * 20;
     while (clock >= len) { clock -= len; frame = (frame + 1) % anim.fr.length; len = Math.max(1, anim.len[frame]) * 20; dirty = true; }
     if (dirty) $('frame').value = frame;
+    if (effect) dirty = true;
   }
   if (dirty || (playing && moving())) { drawView(now); dirty = false; }
 }
@@ -186,7 +244,7 @@ function shotCam(size) {
   if (shot.frame === 'view') { c.scale *= size / Math.min(renderer.canvas.width, renderer.canvas.height); return c; }
   const pose = poseModel(model, anim, frame);
   if (shot.frame === 'full') {
-    const b = bounds(pose, c);
+    const b = bounds(scene()[1], c);
     c.cx = (b.x0 + b.x1) / 2; c.cy = (b.y0 + b.y1) / 2; c.scale = size * 0.92 / Math.max(b.x1 - b.x0, b.y1 - b.y0);
     return c;
   }
@@ -200,7 +258,7 @@ function takePicture(size) {
   const c = renderer.canvas, w = c.width, h = c.height, big = Math.min(4096, size * 2);
   const camera = shotCam(big);
   c.width = c.height = big;
-  renderer.draw(model, poseModel(model, anim, frame), camera, last);
+  drawScene(camera, last);
   const out = el('canvas', { width: size, height: size }), g = out.getContext('2d');
   if (shot.back) { g.fillStyle = shot.back; g.fillRect(0, 0, size, size); }
   g.imageSmoothingQuality = 'high';
@@ -291,6 +349,14 @@ function setup() {
   $('q').oninput = () => { limit = 90; $('results').scrollTop = 0; paintResults(); };
   $('all-slots').onclick = () => { slotFilter = null; limit = 90; paint(); };
   STANCE.forEach((n, i) => { const b = el('button', { className: 'stone', textContent: n, onclick: () => pose('s' + i) }); b.dataset.p = 's' + i; $('stances').append(b); });
+  LISTS.forEach(([k, n]) => { const b = el('button', { className: 'stone', textContent: n, onclick: () => { poseList = k; paint(); } }); b.dataset.k = k; $('pose-lists').append(b); });
+  core.specials.forEach((s, i) => {
+    const it = Data.byId.get(s.i);
+    if (!it) return;
+    const b = el('button', { className: 'emote', title: s.n ? `${it.n}: ${s.n}` : it.n, onclick: () => { if (wearing(it.s[0])?.sp !== i) wear(it); pose(it.s[0] === 3 ? 'x' : 'y'); } }, icon(it), el('span', { textContent: it.n }));
+    b.dataset.x = i; $('specials').append(b);
+  });
+  for (const [name, id] of core.spells) { const b = el('button', { className: 'stone', textContent: name, onclick: () => pose('c' + id) }); b.dataset.p = 'c' + id; $('spells').append(b); }
   for (const [name, id, art] of core.emotes) {
     const b = el('button', { className: 'emote', title: name, onclick: () => pose('e' + id) }, el('img', { src: `data/ui/${art}.png`, alt: '', loading: 'lazy' }), el('span', { textContent: name }));
     b.dataset.p = 'e' + id; $('emotes').append(b);
@@ -306,7 +372,7 @@ function setup() {
   tabs();
 }
 function tabs() { document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === document.body.dataset.tab)); }
-function pose(p) { state.p = p; setPlaying(true); changed(); }
+function pose(p) { state.p = p; animId = ''; setPlaying(true); changed(); }
 function randomise() {
   const any = l => l[Math.floor(Math.random() * l.length)];
   state.g = Math.random() < 0.5 ? 0 : 1; state.e = {};
@@ -333,7 +399,14 @@ function paint() {
     return el('li', {}, el('span', { textContent: it.n }), x);
   });
   $('slot-info').replaceChildren(list.length ? el('ul', {}, ...list) : el('p', { textContent: 'Pick a slot or search, then choose an item to put it on.' }));
-  document.querySelectorAll('#stances button, #emotes button').forEach(b => press(b, b.dataset.p === state.p));
+  const moves = attacks().map(([n], i) => [n, 'a' + i]);
+  for (const p of ['x', 'y']) if (special(p)) moves.push(['Special' + (special(p).n ? ': ' + special(p).n : ' attack'), p]);
+  $('attacks').replaceChildren(...moves.map(([n, p]) => { const b = el('button', { className: 'stone', textContent: n, onclick: () => pose(p) }); b.dataset.p = p; return b; }));
+  document.querySelectorAll('#stances button, #attacks button, #spells button, #emotes button').forEach(b => press(b, b.dataset.p === state.p));
+  const now = wearing(state.p === 'x' ? 3 : 5)?.sp;
+  for (const b of $('specials').children) press(b, /^[xy]$/.test(state.p) && +b.dataset.x === now);
+  for (const b of $('pose-lists').children) press(b, b.dataset.k === poseList);
+  for (const [k] of LISTS) $(k).hidden = k !== poseList;
   for (const b of $('framing').children) press(b, b.dataset.k === shot.frame);
   for (const b of $('backgrounds').querySelectorAll('button')) press(b, b.dataset.k === shot.back);
   $('shot-box').style.background = shot.back;

@@ -9,12 +9,12 @@ import argparse, colorsys, gzip, hashlib, json, multiprocessing as mp, os, re, s
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from osrscache import Buf, Cache
-import icons, models
+import attacks, icons, models
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT = os.path.expanduser('~/.runelite/jagexcache/oldschool/LIVE')
 CONFIG, MODELS, SPRITES, TEXTURES, FRAMES, FRAMEMAPS = 2, 7, 8, 9, 0, 1
-KIT, ENUM, ITEM, SEQ, DBROW = 3, 8, 10, 12, 38
+KIT, ENUM, ITEM, SEQ, SPOT, DBROW = 3, 8, 10, 12, 13, 38
 SHARD = 40            # models per download
 ICON_COLS, ICON_ROWS = 28, 32
 
@@ -63,6 +63,19 @@ EMOTES = [('Yes', 855, 700), ('No', 856, 701), ('Think', 857, 702), ('Bow', 858,
 STANCES = [
     (r"dinh's|bulwark", 7508, 7510, 7509),
     (r'elder maul', 7518, 7520, 7519),
+    (r'abyssal bludgeon', 1652, 3293, 2847),
+    (r'abyssal dagger', 3296, WALK, RUN),
+    (r'chainmace', 244, 247, 248),
+    (r'ballista', 7220, 7223, 7221),
+    (r'barrelchest anchor', 5869, 5867, 5868),
+    (r'soulreaper axe', 10169, 10170, 11170),
+    (r'(ivandis|blisterwood) flail', 8009, 8011, 8016),
+    (r'hallowed flail', 14248, 14245, 14246),
+    (r'crimson kisten', 14251, 14252, 14254),
+    (r'hallowfell', 14465, 14466, 14468),
+    (r'ascension crossbow', 15110, 15111, 15112),
+    (r'^obligator', 15118, 15119, 15121),
+    (r"zorya's tome", 15135, 15136, 15138),
     (r'granite maul', 1662, 1663, 1664),
     (r'scythe of vitur|holy scythe|sanguine scythe', 8057, WALK, RUN),
     (r"tumeken's shadow", 9494, 1703, 1707),
@@ -132,10 +145,10 @@ def read_kit(d):
         else: raise ValueError(f'kit opcode {o}')
 
 
-U16 = {1: 'inv', 4: 'zm', 5: 'xa', 6: 'ya', 95: 'za', 24: 'm1', 26: 'f1', 78: 'm2', 79: 'f2'}
+U16 = {1: 'inv', 4: 'zm', 5: 'xa', 6: 'ya', 95: 'za', 24: 'm1', 26: 'f1', 78: 'm2', 79: 'f2', 94: 'cat'}
 I32 = {44: 'inv', 46: 'm1', 47: 'm2', 49: 'f1', 50: 'f2'}
 SKIP = {15: 0, 16: 0, 11: 0, 65: 0, 160: 0, 251: 0, 12: 4, 42: 1, 51: 4, 52: 4, 53: 4, 54: 4, 75: 2, 90: 2, 91: 2,
-        92: 2, 93: 2, 94: 2, 97: 2, 98: 2, 99: 2, 115: 1, 139: 2, 140: 2, 148: 2, 149: 2}
+        92: 2, 93: 2, 97: 2, 98: 2, 99: 2, 115: 1, 139: 2, 140: 2, 148: 2, 149: 2}
 
 
 def read_item(d):
@@ -198,6 +211,27 @@ def read_seq(d):
         elif o == 17: n = b.u8(); b.p += n
         elif o == 18: b.string()
         else: raise ValueError(f'seq opcode {o}')
+
+
+def read_spot(d):
+    """A spot effect: a model with its own animation, drawn on top of the player."""
+    b, s = Buf(d), {}
+    while True:
+        o = b.u8()
+        if o == 0: return s
+        if o in (1, 3): s['m'] = b.u16() if o == 1 else b.i32()
+        elif o == 2: s['an'] = b.u16()
+        elif o in (4, 5): s['w' if o == 4 else 'h'] = b.u16()
+        elif o == 6: b.u16()
+        elif o in (7, 8): s['am' if o == 7 else 'ct'] = b.u8()
+        elif o == 9: b.string()
+        elif o in (40, 41): s['rc' if o == 40 else 'rt'] = [(b.u16(), b.u16()) for _ in range(b.u8())]
+        else: raise ValueError(f'spot effect opcode {o}')
+
+
+def both(a):
+    """An animation or effect id as [body A, body B]."""
+    return list(a) if isinstance(a, tuple) else [a, a]
 
 
 def hsl_rgb(h, gamma):
@@ -304,18 +338,50 @@ def main():
         if key in seen: continue
         seen[key] = 1; t['id'], t['name'] = i, name; items.append(t)
     log(f'{len(items)} equippable items')
-    rec = []
-    for t in items:
-        r = {'i': t['id'], 'n': t['name'], 's': [t[k] for k in ('s1', 's2', 's3') if t.get(k, -1) >= 0]}
+    def record(t):
+        r = {}
         for g, ks in (('m', ('m0', 'm1', 'm2')), ('f', ('f0', 'f1', 'f2'))):
             ms = [t[k] for k in ks if k in t]
             if ms: r[g] = ms
         for k in ('mo', 'fo', 'rc', 'rt'):
             if t.get(k): r[k] = t[k]
+        return r
+    rec, lists = [], [attacks.UNARMED]
+    for t in items:
+        r = {'i': t['id'], 'n': t['name'], 's': [t[k] for k in ('s1', 's2', 's3') if t.get(k, -1) >= 0], **record(t)}
         if t['s1'] == 3:
+            for pat, l in attacks.BY_NAME:
+                if re.search(pat, t['name'], re.I): break
+            else: l = attacks.BY_CATEGORY.get(t.get('cat'), attacks.UNARMED)
+            if l not in lists: lists.append(l)
+            if l is not attacks.UNARMED: r['a'] = lists.index(l)
             for n, st in enumerate(STANCES):
                 if re.search(st[0], t['name'], re.I): r['p'] = n; break
+        if t['s1'] in (3, 5):
+            for n, sp in enumerate(attacks.SPECIALS):
+                if re.search(sp[1], t['name'], re.I): r['sp'] = n; break
         rec.append(r)
+
+    # --- attacks and special attacks
+    seqs, spots = {i: read_seq(d) for i, d in c.files(CONFIG, SEQ).items()}, c.files(CONFIG, SPOT)
+    by_name = {}
+    for r in rec: by_name.setdefault(r['n'], r['i'])
+    specials = []
+    for name, _, item, anim, fx, height in attacks.SPECIALS:
+        s = {'n': name, 'i': by_name.get(item), 'a': both(anim)}
+        if s['i'] is None: log(f'WARNING: no item called {item}; its special attack is left out of the list')
+        if fx: s['fx'] = both(fx); s['h'] = height
+        specials.append(s)
+    lists = [[[n, *both(x)] for n, x in l] for l in lists]
+    effects = {x: read_spot(spots[x]) for s in specials for x in s.get('fx', ())}
+    wanted = ({STAND, WALK, RUN} | {e[1] for e in EMOTES} | {x for s in STANCES for x in s[1:]} | {x[1] for x in attacks.SPELLS} |
+              {i for l in lists for x in l for i in x[1:]} | {i for s in specials for i in s['a']} | {e['an'] for e in effects.values()})
+    # Some animations put a particular item in a hand, such as a bow with its string drawn.
+    known, held, raw = {r['i'] for r in rec}, {}, c.files(CONFIG, ITEM)
+    for i in wanted:
+        for x in (seqs[i]['l'] - 512, seqs[i]['r'] - 512):
+            if x >= 0 and x not in known and x in raw: held[x] = record(read_item(raw[x]))
+    log(f'{len(lists)} attack styles, {len(specials)} special attacks, {len(effects)} effects, {len(held)} held items')
 
     # --- textures
     tex, texels = {}, {}
@@ -329,7 +395,7 @@ def main():
 
     # --- models and icons, in parallel
     want, order_m = set(), []
-    for l in [k['m'] for k in kits.values()] + [r.get('m', []) + r.get('f', []) for r in rec]:
+    for l in [k['m'] for k in kits.values()] + [r.get('m', []) + r.get('f', []) for r in rec + list(held.values())] + [[e['m'] for e in effects.values()]]:
         for m in l:
             if m not in want: want.add(m); order_m.append(m)
     index, blobs, texused, nogroup = {}, [], set(), 0
@@ -358,7 +424,7 @@ def main():
             else: miss += 1
         save((len(items) - 1) // per)
     log(f'{len(items)} icons ({miss} blank)')
-    for r in list(kits.values()) + rec:
+    for r in list(kits.values()) + rec + list(held.values()):
         texused.update(b for _, b in r.get('rt', ()))
     texinfo = {}
     for i in sorted(texused):
@@ -367,15 +433,14 @@ def main():
 
     if bad:
         log(f'WARNING: {bad} models are not in this cache yet. Leave RuneLite open a few minutes and rebuild.')
-        for r in list(kits.values()) + rec:
+        for r in list(kits.values()) + rec + list(held.values()):
             for g in ('m', 'f'):
                 if g in r: r[g] = [x for x in r[g] if x in index]
 
     # --- animations
-    seqs, maps, anims, skipped = c.files(CONFIG, SEQ), {}, {}, []
-    wanted = {STAND, WALK, RUN} | {e[1] for e in EMOTES} | {x for s in STANCES for x in s[1:]}
+    maps, anims, skipped = {}, {}, []
     for i in sorted(wanted):
-        s = read_seq(seqs[i])
+        s = seqs[i]
         if 'fr' not in s: skipped.append(i); continue
         groups, fr, fm = {}, [], None
         for g, f in s['fr']:
@@ -406,6 +471,7 @@ def main():
         'skinOrder': [i for i, _ in sorted(order.items(), key=lambda x: x[1])], 'textures': texinfo, 'models': index,
         'emotes': [e for e in EMOTES if e[1] in anims],
         'stances': [[x if x in anims else d for x, d in zip(s[1:], (STAND, WALK, RUN))] for s in STANCES],
+        'attacks': lists, 'specials': specials, 'effects': effects, 'held': held, 'spells': attacks.SPELLS,
         'icons': [ICON_COLS, ICON_ROWS]})
     if os.path.isdir(a.out): shutil.rmtree(a.out)
     shutil.copytree(out, a.out); shutil.rmtree(out)

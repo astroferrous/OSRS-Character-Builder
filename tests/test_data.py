@@ -46,6 +46,27 @@ class Data(unittest.TestCase):
         for t in core['textures']:
             self.assertTrue(os.path.exists(os.path.join(DATA, 'textures', f'{t}.png')), t)
 
+    def test_attacks_specials_and_spells_exist(self):
+        anim = lambda a: self.assertTrue(os.path.exists(os.path.join(DATA, 'anims', f'{a}.json')), a)
+        self.assertTrue(core['spells'] and core['specials'])
+        for a in [x for l in core['attacks'] for m in l for x in m[1:]] + [s[1] for s in core['spells']]:
+            anim(a)
+        used = {i['sp'] for i in items if 'sp' in i}
+        for n, s in enumerate(core['specials']):
+            self.assertIn(n, used, s)
+            self.assertIn(s['i'], {i['i'] for i in items if i.get('sp') == n}, s)
+            for a in s['a']:
+                anim(a)
+            for f in s.get('fx', []):
+                self.assertIn(str(core['effects'][str(f)]['m']), core['models'], s)
+                anim(core['effects'][str(f)]['an'])
+        for i in items:
+            self.assertLess(i.get('a', 0), len(core['attacks']), i)
+            self.assertLess(i.get('p', 0), len(core['stances']), i)
+        for i in core['held'].values():
+            for m in i.get('m', []) + i.get('f', []):
+                self.assertIn(str(m), core['models'], i)
+
     def test_two_handed_weapons_cover_the_shield(self):
         by = {i['n']: i for i in items}
         self.assertEqual(by['Armadyl godsword']['s'], [3, 5])

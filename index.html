@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OSRS Character Builder</title>
+<meta name="description" content="Build an Old School RuneScape character from the real in-game models and save it as a picture.">
+<link rel="icon" href="data/ui/161.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body data-tab="look">
+<header>
+  <h1>OSRS Character Builder</h1>
+  <div class="head-actions">
+    <button id="random" class="stone">Random</button>
+    <button id="reset" class="stone">Start over</button>
+  </div>
+</header>
+<main>
+  <section id="stage" class="window" aria-label="Your character">
+    <div class="view">
+      <canvas id="view" tabindex="0" role="img" aria-label="3D view of your character. Drag or use the arrow keys to turn, plus and minus to zoom."></canvas>
+      <p id="loading" role="status">Loading…</p>
+      <button id="turn-left" class="turn left" aria-label="Turn left"><img src="data/ui/308.png" alt=""></button>
+      <button id="turn-right" class="turn right" aria-label="Turn right"><img src="data/ui/309.png" alt=""></button>
+    </div>
+    <div class="view-bar">
+      <button id="play" class="stone">Pause</button>
+      <input id="frame" type="range" min="0" value="0" aria-label="Animation frame">
+      <button id="zoom-out" class="stone sq" aria-label="Zoom out">−</button>
+      <button id="zoom-in" class="stone sq" aria-label="Zoom in">+</button>
+      <button id="recentre" class="stone">Recentre</button>
+    </div>
+  </section>
+
+  <nav class="tabs" role="tablist" aria-label="Builder sections">
+    <button role="tab" data-tab="look" aria-controls="look">Look</button>
+    <button role="tab" data-tab="gear" aria-controls="gear">Gear</button>
+    <button role="tab" data-tab="pose" aria-controls="pose">Pose</button>
+    <button role="tab" data-tab="save" aria-controls="save">Save</button>
+  </nav>
+
+  <section id="look" class="window panel" aria-label="Look">
+    <div id="body-types" class="pair" role="group" aria-label="Body type"></div>
+    <div id="styles"></div>
+    <h2>Colours</h2>
+    <div id="colours"></div>
+  </section>
+
+  <section id="gear" class="window panel" aria-label="Gear">
+    <div class="worn">
+      <div id="slots"></div>
+      <div id="slot-info"></div>
+    </div>
+    <div class="search">
+      <input id="q" type="search" placeholder="Search all items" aria-label="Search items" autocomplete="off" spellcheck="false">
+      <button id="all-slots" class="stone">All slots</button>
+    </div>
+    <p id="count" role="status"></p>
+    <div id="results"></div>
+  </section>
+
+  <section id="pose" class="window panel" aria-label="Pose">
+    <div id="stances" class="triple" role="group" aria-label="Stance"></div>
+    <h2>Emotes</h2>
+    <div id="emotes"></div>
+  </section>
+
+  <section id="save" class="window panel" aria-label="Save">
+    <div class="shot">
+      <div id="shot-box"><img id="shot" alt="Preview of your picture"></div>
+      <div class="opts">
+        <div id="framing" role="group" aria-label="Framing"></div>
+        <label>Size <select id="size"><option>256</option><option selected>512</option><option>1024</option><option>2048</option></select></label>
+      </div>
+    </div>
+    <div id="backgrounds" role="group" aria-label="Background"></div>
+    <div class="pair">
+      <button id="download" class="stone go">Download picture</button>
+      <button id="copy" class="stone">Copy picture</button>
+    </div>
+    <h2>Share and keep</h2>
+    <div class="pair">
+      <button id="link" class="stone">Copy link</button>
+      <button id="keep" class="stone">Save on this device</button>
+    </div>
+    <div id="saved"></div>
+  </section>
+</main>
+<footer>Game models and images belong to Jagex. This is an unofficial fan tool and isn't endorsed by Jagex. <span id="date"></span></footer>
+<div id="toast" role="status"></div>
+<script src="js/engine.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

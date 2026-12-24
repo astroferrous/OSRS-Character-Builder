@@ -1,0 +1,56 @@
+"""Checks the built data/ folder is complete. Run: python -m unittest discover tests"""
+import gzip, json, os, struct, unittest
+
+DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data')
+load = lambda n: json.load(open(os.path.join(DATA, n), encoding='utf-8'))
+core, items = load('core.json'), load('items.json')
+
+
+class Data(unittest.TestCase):
+    def test_every_model_is_present_and_whole(self):
+        shards = {}
+        for i, (n, off) in core['models'].items():
+            if n not in shards:
+                shards[n] = gzip.open(os.path.join(DATA, 'models', f'{n}.bin')).read()
+            nv, nf, nt, flags, _ = struct.unpack_from('<HHHBB', shards[n], off)
+            size = 8 + nv * 6 + nf * 8 + (nf * 4 + nt * 6 if flags & 16 else 0) + (nv if flags & 1 else 0)
+            size += nf * bin(flags & 0b101110).count('1')
+            self.assertLessEqual(off + size, len(shards[n]), i)
+            corners = struct.unpack_from(f'<{nf * 3}H', shards[n], off + 8 + nv * 6)
+            self.assertLess(max(corners, default=0), max(nv, 1), i)
+
+    def test_items_and_styles_use_known_models(self):
+        for r in items + list(core['kits'].values()):
+            for m in r.get('m', []) + r.get('f', []):
+                self.assertIn(str(m), core['models'], r)
+
+    def test_styles_point_at_kits(self):
+        for part, styles in core['styles'].items():
+            self.assertTrue(styles, part)
+            for s in styles:
+                for k in s['k'] + s.get('h', []):
+                    self.assertIn(str(k), core['kits'], (part, s))
+
+    def test_every_swatch_has_a_model_colour(self):
+        for k, p in core['palettes'].items():
+            self.assertEqual(len(p), len(core['recolour'][k]), k)
+        for k, (_, colours) in core['second'].items():
+            self.assertEqual(len(colours), len(core['palettes'][k]), k)
+
+    def test_icons_animations_and_textures_exist(self):
+        cols, rows = core['icons']
+        for n in range((len(items) - 1) // (cols * rows) + 1):
+            self.assertTrue(os.path.exists(os.path.join(DATA, 'icons', f'{n}.webp')))
+        for a in [e[1] for e in core['emotes']] + [x for s in core['stances'] for x in s] + [808, 819, 824]:
+            self.assertTrue(os.path.exists(os.path.join(DATA, 'anims', f'{a}.json')), a)
+        for t in core['textures']:
+            self.assertTrue(os.path.exists(os.path.join(DATA, 'textures', f'{t}.png')), t)
+
+    def test_two_handed_weapons_cover_the_shield(self):
+        by = {i['n']: i for i in items}
+        self.assertEqual(by['Armadyl godsword']['s'], [3, 5])
+        self.assertEqual(by['Abyssal whip']['s'], [3])
+
+
+if __name__ == '__main__':
+    unittest.main()

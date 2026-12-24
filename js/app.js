@@ -1,0 +1,379 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+/* Equipment slots, numbered as in the game, placed as on the worn-equipment tab. */
+const SLOTS = [
+  [0, 'Head', 156, 2, 1], [1, 'Cape', 157, 1, 2], [2, 'Neck', 158, 2, 2], [13, 'Ammo', 166, 3, 2],
+  [3, 'Weapon', 159, 1, 3], [4, 'Body', 161, 2, 3], [5, 'Shield', 162, 3, 3], [7, 'Legs', 163, 2, 4],
+  [9, 'Hands', 164, 1, 5], [10, 'Feet', 165, 2, 5], [12, 'Ring', 160, 3, 5],
+];
+const SLOT_NAME = Object.fromEntries(SLOTS.map(s => [s[0], s[1]]));
+/* Order and body-part slot of each style; the slot is what an item covers when it hides that part. */
+const STYLES = [['hair', 'Hair', 8], ['jaw', 'Facial hair', 11], ['torso', 'Top', 4], ['arms', 'Sleeves', 6], ['hands', 'Wrists', 9], ['legs', 'Bottoms', 7], ['feet', 'Shoes', 10]];
+const COLOURS = [['hair', 'Hair'], ['torso', 'Top'], ['legs', 'Bottoms'], ['feet', 'Shoes'], ['skin', 'Skin']];
+const STANCE = ['Stand', 'Walk', 'Run'], STANCE_ANIM = [808, 819, 824];
+const FRAMES = [['head', 'Head and shoulders'], ['full', 'Full body'], ['view', 'Current view']];
+const BACKS = [['', 'None'], ['#494034', 'Stone'], ['#2b4a6b', 'Blue'], ['#3f5a2a', 'Green'], ['#6b1f1c', 'Red'], ['#4b2f63', 'Purple'], ['#0e0e0c', 'Black'], ['#e8e2d2', 'Parchment']];
+const DIST = 900;
+
+const state = { g: 0, s: {}, c: {}, e: {}, p: 's0' };
+const cam = { yaw: 0.35, pitch: 0.12, zoom: 1, cx: 0, cy: 0 };
+let shot = { frame: 'head', back: '' }, slotFilter = null, limit = 90;
+let renderer, model = null, anim = null, frame = 0, clock = 0, playing = true, last = 0, dirty = true, job = 0;
+
+/* ------------------------------------------------------------ Build <-> link */
+const style = part => Data.core.styles[part].find(s => s.k[0] === state.s[part]) || Data.core.styles[part][0];
+
+function defaults() {
+  const find = (part, name) => (Data.core.styles[part].find(s => s.n === name) || Data.core.styles[part][0]).k[0];
+  state.g = 0; state.e = {}; state.p = 's0';
+  state.s = { hair: find('hair', 'Bald'), jaw: find('jaw', 'Goatee'), torso: find('torso', 'Plain'), arms: find('arms', 'Regular'), hands: find('hands', 'Basic'), legs: find('legs', 'Plain'), feet: find('feet', 'Basic') };
+  state.c = { hair: 0, torso: 0, legs: 0, feet: 0, skin: 0 };
+}
+/* g . styles . colours . items . pose, e.g. #0.0-10-18-26-33-36-42.0-0-0-0-0.4151-1127.s0 */
+function encode() {
+  return [state.g, STYLES.map(s => state.s[s[0]]).join('-'), COLOURS.map(c => state.c[c[0]]).join('-'), Object.values(state.e).join('-'), state.p].join('.');
+}
+function decode(text) {
+  defaults();
+  const [g, s, c, e, p] = text.replace(/^#/, '').split('.');
+  if (p === undefined) return false;
+  state.g = g === '1' ? 1 : 0;
+  s.split('-').forEach((v, i) => { if (STYLES[i] && Data.core.styles[STYLES[i][0]].some(x => x.k[0] === +v)) state.s[STYLES[i][0]] = +v; });
+  c.split('-').forEach((v, i) => { if (COLOURS[i] && Data.core.palettes[COLOURS[i][0]][+v] !== undefined) state.c[COLOURS[i][0]] = +v; });
+  for (const id of e.split('-')) if (Data.byId.has(+id)) wear(Data.byId.get(+id));
+  if (/^s[0-2]$/.test(p) || Data.core.emotes.some(x => 'e' + x[1] === p)) state.p = p;
+  return true;
+}
+
+/* ------------------------------------------------------------ Equipment rules */
+function wear(item) {
+  for (const [slot, id] of Object.entries(state.e)) {
+    const other = Data.byId.get(id);
+    // Same slot, a two-handed weapon against a shield, or the other way round.
+    if (other.s[0] === item.s[0] || item.s.includes(other.s[0]) || other.s.includes(item.s[0])) delete state.e[slot];
+  }
+  state.e[item.s[0]] = item.i;
+}
+
+async function buildModel() {
+  const mine = ++job, core = Data.core, g = state.g, key = g ? 'f' : 'm', worn = {}, hidden = new Set();
+  const animId = state.p[0] === 'e' ? +state.p.slice(1) : stanceAnim(+state.p[1]);
+  const nextAnim = await Data.anim(animId);
+  for (const [slot, id] of Object.entries(state.e)) {
+    const it = Data.byId.get(id);
+    worn[slot] = it; it.s.slice(1).forEach(s => hidden.add(s));
+  }
+  if (nextAnim.l === 0) delete worn[5];   // some emotes put the shield or weapon away
+  if (nextAnim.r === 0) delete worn[3];
+  const kits = {};
+  for (const [part, , slot] of STYLES) {
+    const s = style(part);
+    kits[slot] = core.kits[(part === 'hair' && worn[0] && s.h ? s.h : s.k)[g]];
+  }
+  const wanted = [];
+  for (let slot = 0; slot < 12; slot++) {
+    const it = worn[slot];
+    if (it) (it[key] || []).forEach(id => wanted.push({ id, slot, dy: it[key + 'o'] || 0, rc: it.rc, rt: it.rt }));
+    else if (kits[slot] && !hidden.has(slot)) kits[slot].m.forEach(id => wanted.push({ id, slot, rc: kits[slot].rc, rt: kits[slot].rt }));
+  }
+  const models = await Promise.all(wanted.map(w => Data.model(w.id)));
+  if (mine !== job) return;
+  wanted.forEach((w, i) => { w.model = models[i]; });
+  const r = core.recolour, swap = [];
+  for (const [k] of COLOURS) if (state.c[k]) swap.push([r[k][0], r[k][state.c[k]]]);
+  for (const k in core.second) swap.push([core.second[k][0], core.second[k][1][state.c[k]]]);
+  model = mergeModels(wanted, swap);
+  if (anim !== nextAnim) { anim = nextAnim; frame = 0; clock = 0; $('frame').max = anim.fr.length - 1; }
+  $('loading').hidden = true;
+  dirty = true; shotSoon();
+}
+function stanceAnim(n) {
+  const w = Data.byId.get(state.e[3]);
+  return w && w.p !== undefined ? Data.core.stances[w.p][n] : STANCE_ANIM[n];
+}
+function changed() {
+  history.replaceState(null, '', '#' + encode());
+  paint();
+  buildModel().catch(fail);
+}
+function fail(e) {
+  console.error(e);
+  $('loading').hidden = false;
+  $('loading').textContent = "Couldn't load part of the character. Check your connection and try again.";
+}
+
+/* ------------------------------------------------------------ 3D view */
+function bounds(pose, camera, slots) {
+  const { px, py } = renderer.project(pose, camera), b = { x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9 };
+  for (let i = 0; i < px.length; i++) if (!slots || slots.includes(model.slot[i])) {
+    b.x0 = Math.min(b.x0, px[i]); b.x1 = Math.max(b.x1, px[i]); b.y0 = Math.min(b.y0, py[i]); b.y1 = Math.max(b.y1, py[i]);
+  }
+  return b;
+}
+const fit = () => Math.min(renderer.canvas.height / 265, renderer.canvas.width / 190);
+const viewCam = () => ({ yaw: cam.yaw, pitch: cam.pitch, dist: DIST, cx: cam.cx, cy: cam.cy, scale: fit() * cam.zoom });
+function drawView(now) {
+  renderer.draw(model, model && poseModel(model, anim, frame), viewCam(), now);
+}
+const moving = () => model && model.tex.some(t => t >= 0 && Data.core.textures[t] && Data.core.textures[t][2]);
+function tick(now) {
+  requestAnimationFrame(tick);
+  const dt = Math.min(200, now - last); last = now;
+  if (playing && anim) {
+    clock += dt;
+    let len = Math.max(1, anim.len[frame]) * 20;
+    while (clock >= len) { clock -= len; frame = (frame + 1) % anim.fr.length; len = Math.max(1, anim.len[frame]) * 20; dirty = true; }
+    if (dirty) $('frame').value = frame;
+  }
+  if (dirty || (playing && moving())) { drawView(now); dirty = false; }
+}
+function resize() {
+  const c = renderer.canvas, r = c.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1);
+  const w = Math.round(r.width * d), h = Math.round(r.height * d);
+  if (w && h && (c.width !== w || c.height !== h)) { c.width = w; c.height = h; drawView(last); shotSoon(); }
+}
+function setZoom(z) { cam.zoom = Math.max(0.5, Math.min(6, z)); dirty = true; shotSoon(); }
+function turn(d) { cam.yaw += d; dirty = true; shotSoon(); }
+function bindView() {
+  const c = renderer.canvas, pts = new Map();
+  let gap = 0;
+  c.addEventListener('pointerdown', e => { c.setPointerCapture(e.pointerId); pts.set(e.pointerId, e); gap = 0; });
+  c.addEventListener('pointermove', e => {
+    const p = pts.get(e.pointerId);
+    if (!p) return;
+    const dx = e.clientX - p.clientX, dy = e.clientY - p.clientY, unit = (devicePixelRatio > 1 ? Math.min(2, devicePixelRatio) : 1) / (fit() * cam.zoom);
+    pts.set(e.pointerId, e);
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()], d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      if (gap) setZoom(cam.zoom * d / gap);
+      gap = d; cam.cx -= dx * unit / 2; cam.cy -= dy * unit / 2;
+    } else if (e.shiftKey || e.buttons & 6) { cam.cx -= dx * unit; cam.cy -= dy * unit; }
+    else { cam.yaw -= dx * 0.01; cam.pitch = Math.max(-0.6, Math.min(1.2, cam.pitch + dy * 0.006)); }
+    dirty = true; shotSoon();
+  });
+  for (const t of ['pointerup', 'pointercancel']) c.addEventListener(t, e => { pts.delete(e.pointerId); gap = 0; });
+  c.addEventListener('contextmenu', e => e.preventDefault());
+  c.addEventListener('wheel', e => { e.preventDefault(); setZoom(cam.zoom * Math.exp(-e.deltaY * 0.0012)); }, { passive: false });
+  c.addEventListener('keydown', e => {
+    const k = { ArrowLeft: () => turn(-0.15), ArrowRight: () => turn(0.15), ArrowUp: () => { cam.pitch = Math.min(1.2, cam.pitch + 0.08); turn(0); }, ArrowDown: () => { cam.pitch = Math.max(-0.6, cam.pitch - 0.08); turn(0); }, '+': () => setZoom(cam.zoom * 1.15), '=': () => setZoom(cam.zoom * 1.15), '-': () => setZoom(cam.zoom / 1.15) }[e.key];
+    if (k) { e.preventDefault(); k(); }
+  });
+  $('turn-left').onclick = () => turn(-Math.PI / 4);
+  $('turn-right').onclick = () => turn(Math.PI / 4);
+  $('zoom-in').onclick = () => setZoom(cam.zoom * 1.25);
+  $('zoom-out').onclick = () => setZoom(cam.zoom / 1.25);
+  $('recentre').onclick = () => { Object.assign(cam, { yaw: 0.35, pitch: 0.12, zoom: 1, cx: 0, cy: 0 }); turn(0); };
+  $('play').onclick = () => setPlaying(!playing);
+  $('frame').oninput = e => { setPlaying(false); frame = +e.target.value; dirty = true; shotSoon(); };
+  new ResizeObserver(resize).observe(c);
+}
+function setPlaying(on) { playing = on; $('play').textContent = on ? 'Pause' : 'Play'; clock = 0; if (!on) shotSoon(); }
+
+/* ------------------------------------------------------------ Pictures */
+function shotCam(size) {
+  const c = viewCam();
+  if (shot.frame === 'view') { c.scale *= size / Math.min(renderer.canvas.width, renderer.canvas.height); return c; }
+  const pose = poseModel(model, anim, frame);
+  if (shot.frame === 'full') {
+    const b = bounds(pose, c);
+    c.cx = (b.x0 + b.x1) / 2; c.cy = (b.y0 + b.y1) / 2; c.scale = size * 0.92 / Math.max(b.x1 - b.x0, b.y1 - b.y0);
+    return c;
+  }
+  // Head: centre on the head itself, then widen enough for hats and hair.
+  const b = bounds(pose, c, [0, 8, 11]), body = bounds(pose, c, [4, 6]);
+  const neck = body.y0, top = Math.min(b.y0, neck - 20), h = Math.max(64, (neck - top) * 1.75);
+  c.cx = (Math.max(b.x0, -60) + Math.min(b.x1, 60)) / 2; c.cy = top - h * 0.06 + h / 2; c.scale = size / h;
+  return c;
+}
+function takePicture(size) {
+  const c = renderer.canvas, w = c.width, h = c.height, big = Math.min(4096, size * 2);
+  const camera = shotCam(big);
+  c.width = c.height = big;
+  renderer.draw(model, poseModel(model, anim, frame), camera, last);
+  const out = el('canvas', { width: size, height: size }), g = out.getContext('2d');
+  if (shot.back) { g.fillStyle = shot.back; g.fillRect(0, 0, size, size); }
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(c, 0, 0, size, size);
+  c.width = w; c.height = h; drawView(last);
+  return out;
+}
+let shotTimer = 0;
+function shotSoon() {
+  clearTimeout(shotTimer);
+  shotTimer = setTimeout(() => { if (model && $('save').offsetParent) $('shot').src = takePicture(256).toDataURL(); }, 150);
+}
+const blob = canvas => new Promise((ok, no) => canvas.toBlob(b => b ? ok(b) : no(new Error('empty picture')), 'image/png'));
+function bindSave() {
+  $('download').onclick = async () => {
+    if (!model) return;
+    const url = URL.createObjectURL(await blob(takePicture(+$('size').value)));
+    el('a', { href: url, download: `osrs-character-${shot.frame}.png` }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast('Picture downloaded');
+  };
+  $('copy').onclick = async () => {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob(takePicture(+$('size').value)) })]);
+      toast('Picture copied');
+    } catch { toast("This browser can't copy pictures. Use Download picture."); }
+  };
+  $('link').onclick = async () => {
+    try { await navigator.clipboard.writeText(location.href); toast('Link copied'); }
+    catch { toast('Copy the link from the address bar.'); }
+  };
+  $('keep').onclick = () => {
+    const kept = shot, list = savedBuilds();
+    shot = { frame: 'head', back: '' };
+    list.unshift({ b: encode(), t: takePicture(96).toDataURL() });
+    shot = kept;
+    try { localStorage.setItem('osrs-character-builds', JSON.stringify(list.slice(0, 40))); toast('Saved on this device'); }
+    catch { toast("This browser isn't letting the page save. Copy the link instead."); }
+    paintSaved();
+  };
+}
+function savedBuilds() {
+  try { const l = JSON.parse(localStorage.getItem('osrs-character-builds')); return Array.isArray(l) ? l : []; } catch { return []; }
+}
+let toastTimer = 0;
+function toast(text) {
+  $('toast').textContent = text; $('toast').classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('on'), 2500);
+}
+
+/* ------------------------------------------------------------ Panels */
+const press = (b, on) => { b.setAttribute('aria-pressed', on); return b; };
+const hex = n => '#' + n.toString(16).padStart(6, '0');
+function icon(item) {
+  const [cols, rows] = Data.core.icons, per = cols * rows, k = item.x % per;
+  const i = el('i', { className: 'icon' });
+  i.style.backgroundImage = `url(data/icons/${Math.floor(item.x / per)}.webp${Data.v})`;
+  i.style.backgroundPosition = `${-(k % cols) * 36}px ${-Math.floor(k / cols) * 32}px`;
+  return i;
+}
+function setup() {
+  const core = Data.core;
+  ['A', 'B'].forEach((n, g) => $('body-types').append(el('button', { className: 'stone', textContent: 'Body type ' + n, onclick: () => { state.g = g; changed(); } })));
+  for (const [part, name] of STYLES) {
+    const list = core.styles[part], pick = el('select', { id: 'style-' + part, onchange: e => { state.s[part] = +e.target.value; changed(); } });
+    pick.setAttribute('aria-label', name);
+    list.forEach(s => pick.append(el('option', { value: s.k[0], textContent: s.n })));
+    const step = d => () => { state.s[part] = list[(list.indexOf(style(part)) + d + list.length) % list.length].k[0]; changed(); };
+    const arrow = (d, img, label) => { const b = el('button', { className: 'arrow', onclick: step(d) }, el('img', { src: `data/ui/${img}.png`, alt: '' })); b.setAttribute('aria-label', label + ' ' + name.toLowerCase()); return b; };
+    $('styles').append(el('div', { className: 'style' }, el('span', { textContent: name }), arrow(-1, 308, 'Previous'), pick, arrow(1, 309, 'Next')));
+  }
+  for (const [k, name] of COLOURS) {
+    const row = el('div', { className: 'swatches', id: 'colour-' + k });
+    row.setAttribute('role', 'group'); row.setAttribute('aria-label', name + ' colour');
+    const order = k === 'skin' ? core.skinOrder : core.palettes[k].map((_, i) => i);
+    order.forEach((i, n) => {
+      const b = el('button', { title: `${name} ${n + 1}`, onclick: () => { state.c[k] = i; changed(); } });
+      b.dataset.i = i; b.style.background = hex(core.palettes[k][i]); b.setAttribute('aria-label', `${name} colour ${n + 1}`);
+      row.append(b);
+    });
+    $('colours').append(el('h3', { textContent: name }), row);
+  }
+  for (const [slot, name, art, x, y] of SLOTS) {
+    const b = el('button', { className: 'slot', onclick: () => { slotFilter = slotFilter === slot ? null : slot; limit = 90; $('results').scrollTop = 0; paint(); } });
+    b.dataset.slot = slot; b.dataset.art = art; b.style.gridArea = `${y} / ${x}`; b.title = name;
+    $('slots').append(b);
+  }
+  $('q').oninput = () => { limit = 90; $('results').scrollTop = 0; paintResults(); };
+  $('all-slots').onclick = () => { slotFilter = null; limit = 90; paint(); };
+  STANCE.forEach((n, i) => { const b = el('button', { className: 'stone', textContent: n, onclick: () => pose('s' + i) }); b.dataset.p = 's' + i; $('stances').append(b); });
+  for (const [name, id, art] of core.emotes) {
+    const b = el('button', { className: 'emote', title: name, onclick: () => pose('e' + id) }, el('img', { src: `data/ui/${art}.png`, alt: '', loading: 'lazy' }), el('span', { textContent: name }));
+    b.dataset.p = 'e' + id; $('emotes').append(b);
+  }
+  FRAMES.forEach(([k, n]) => { const b = el('button', { className: 'stone', textContent: n, onclick: () => { shot.frame = k; paint(); shotSoon(); } }); b.dataset.k = k; $('framing').append(b); });
+  BACKS.forEach(([c, n]) => { const b = el('button', { className: 'back' + (c ? '' : ' none'), title: n, onclick: () => { shot.back = c; paint(); shotSoon(); } }); b.style.background = c; b.dataset.k = c; b.setAttribute('aria-label', (c ? n : 'Transparent') + ' background'); $('backgrounds').append(b); });
+  const own = el('input', { type: 'color', value: '#c9973f', title: 'Any colour', oninput: e => { shot.back = e.target.value; paint(); shotSoon(); } });
+  own.setAttribute('aria-label', 'Choose any background colour'); $('backgrounds').append(own);
+  document.querySelectorAll('.tabs button').forEach(b => { b.onclick = () => { document.body.dataset.tab = b.dataset.tab; tabs(); shotSoon(); }; });
+  $('reset').onclick = () => { defaults(); changed(); };
+  $('random').onclick = randomise;
+  $('date').textContent = `Game data from ${new Date(core.cacheDate + 'T12:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}.`;
+  tabs();
+}
+function tabs() { document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === document.body.dataset.tab)); }
+function pose(p) { state.p = p; setPlaying(true); changed(); }
+function randomise() {
+  const any = l => l[Math.floor(Math.random() * l.length)];
+  state.g = Math.random() < 0.5 ? 0 : 1; state.e = {};
+  for (const [part] of STYLES) state.s[part] = any(Data.core.styles[part]).k[0];
+  for (const [k] of COLOURS) state.c[k] = k === 'skin' ? Math.floor(Math.random() * 8) : Math.floor(Math.random() * Data.core.palettes[k].length);
+  for (const slot of [0, 1, 3, 4, 5, 7, 9, 10]) if (Math.random() < 0.6) wear(any(Data.items.filter(i => i.s[0] === slot && i.m)));
+  changed();
+}
+
+function paint() {
+  [...$('body-types').children].forEach((b, g) => press(b, state.g === g));
+  for (const [part] of STYLES) $('style-' + part).value = style(part).k[0];
+  for (const [k] of COLOURS) for (const b of $('colour-' + k).children) press(b, +b.dataset.i === state.c[k]);
+  for (const b of $('slots').children) {
+    const slot = +b.dataset.slot, it = Data.byId.get(state.e[slot]);
+    b.replaceChildren(it ? icon(it) : el('img', { src: `data/ui/${b.dataset.art}.png`, alt: '' }));
+    b.setAttribute('aria-label', `${SLOT_NAME[slot]}: ${it ? it.n : 'empty'}`);
+    press(b, slot === slotFilter);
+  }
+  const list = SLOTS.filter(s => state.e[s[0]]).map(([slot]) => {
+    const it = Data.byId.get(state.e[slot]);
+    const x = el('button', { className: 'take-off', textContent: '×', onclick: () => { delete state.e[slot]; changed(); } });
+    x.setAttribute('aria-label', 'Take off ' + it.n);
+    return el('li', {}, el('span', { textContent: it.n }), x);
+  });
+  $('slot-info').replaceChildren(list.length ? el('ul', {}, ...list) : el('p', { textContent: 'Pick a slot or search, then choose an item to put it on.' }));
+  document.querySelectorAll('#stances button, #emotes button').forEach(b => press(b, b.dataset.p === state.p));
+  for (const b of $('framing').children) press(b, b.dataset.k === shot.frame);
+  for (const b of $('backgrounds').querySelectorAll('button')) press(b, b.dataset.k === shot.back);
+  $('shot-box').style.background = shot.back;
+  $('all-slots').hidden = slotFilter === null;
+  $('q').placeholder = slotFilter === null ? 'Search all items' : `Search ${SLOT_NAME[slotFilter].toLowerCase()} items`;
+  paintResults(); paintSaved();
+}
+function paintResults() {
+  const words = $('q').value.toLowerCase().replace(/['’]/g, '').split(/\s+/).filter(Boolean), first = words.join(' ');
+  let found = Data.items.filter(i => (slotFilter === null || i.s[0] === slotFilter) && SLOT_NAME[i.s[0]]);
+  if (words.length) {
+    for (const i of found) i.l ??= i.n.toLowerCase().replace(/['’]/g, '');
+    found = found.filter(i => words.every(w => i.l.includes(w)));
+    found.sort((a, b) => (b.l === first) - (a.l === first) || b.l.startsWith(first) - a.l.startsWith(first) || a.x - b.x);
+  }
+  const names = new Map();
+  found.forEach(i => names.set(i.n, (names.get(i.n) || 0) + 1));
+  const note = slotFilter === 12 || slotFilter === 13 ? ' These don\'t show on your character, the same as in game.' : '';
+  $('count').textContent = (found.length ? `${found.length.toLocaleString('en-GB')} item${found.length === 1 ? '' : 's'}.` : 'No items match. Try fewer words.') + note;
+  $('results').replaceChildren(...found.slice(0, limit).map(i => {
+    const on = state.e[i.s[0]] === i.i;
+    const b = el('button', { className: 'item', onclick: () => { if (on) delete state.e[i.s[0]]; else wear(i); changed(); } }, icon(i), el('span', { textContent: i.n }));
+    if (names.get(i.n) > 1) b.append(el('small', { textContent: 'ID ' + i.i }));
+    return press(b, on);
+  }));
+  if (found.length > limit) $('results').append(el('button', { className: 'stone more', textContent: 'Show more', onclick: () => { limit += 180; paintResults(); } }));
+}
+function paintSaved() {
+  $('saved').replaceChildren(...savedBuilds().map((s, i) => {
+    const open = el('button', { className: 'build', onclick: () => { decode(s.b); changed(); } }, el('img', { src: s.t, alt: '' }));
+    open.setAttribute('aria-label', `Open saved character ${i + 1}`);
+    const x = el('button', { className: 'take-off', textContent: '×', onclick: () => { const l = savedBuilds(); l.splice(i, 1); localStorage.setItem('osrs-character-builds', JSON.stringify(l)); paintSaved(); } });
+    x.setAttribute('aria-label', `Delete saved character ${i + 1}`);
+    return el('div', {}, open, x);
+  }));
+}
+
+(async () => {
+  try {
+    renderer = new Renderer($('view'));
+    renderer.onrestore = () => { dirty = true; };
+    await Data.load();
+    await renderer.loadTextures(Data.core.textures, Data.v);
+    decode(location.hash);
+    setup(); bindView(); bindSave(); resize(); changed();
+    addEventListener('hashchange', () => { if (location.hash.slice(1) !== encode()) { decode(location.hash); changed(); } });
+    requestAnimationFrame(tick);
+  } catch (e) {
+    console.error(e);
+    $('loading').textContent = location.protocol === 'file:' ? 'Open this page through a web server. The README shows how.' : e.message;
+  }
+})();

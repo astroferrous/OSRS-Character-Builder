@@ -9,7 +9,7 @@ Build an Old School RuneScape character from the real in-game models and save it
 | **Pose** | Stand, walk, run or an emote. Pause and drag the slider to choose the exact frame |
 | **Save** | Head and shoulders, full body or the current view, 256 to 2048 pixels, transparent or on a colour. Also copies a link to the character and keeps characters on the device |
 
-Drag to turn the character, scroll or pinch to zoom, and hold Shift while dragging to move it.
+Drag to turn the character, scroll or pinch to zoom in on the spot under the mouse or your fingers, and hold Shift while dragging to move it.
 
 ## Run it
 

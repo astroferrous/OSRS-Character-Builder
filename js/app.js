@@ -134,7 +134,16 @@ function resize() {
   const w = Math.round(r.width * d), h = Math.round(r.height * d);
   if (w && h && (c.width !== w || c.height !== h)) { c.width = w; c.height = h; drawView(last); shotSoon(); }
 }
-function setZoom(z) { cam.zoom = Math.max(0.5, Math.min(6, z)); dirty = true; shotSoon(); }
+/* at: a mouse or finger position; the part of the character under it stays put while the zoom changes. */
+function setZoom(z, at) {
+  const from = 1 / (fit() * cam.zoom);
+  cam.zoom = Math.max(0.5, Math.min(6, z));
+  if (at) {
+    const c = renderer.canvas, r = c.getBoundingClientRect(), k = c.width / r.width * (from - 1 / (fit() * cam.zoom));
+    cam.cx += (at.clientX - r.left - r.width / 2) * k; cam.cy += (at.clientY - r.top - r.height / 2) * k;
+  }
+  dirty = true; shotSoon();
+}
 function turn(d) { cam.yaw += d; dirty = true; shotSoon(); }
 function bindView() {
   const c = renderer.canvas, pts = new Map();
@@ -147,7 +156,7 @@ function bindView() {
     pts.set(e.pointerId, e);
     if (pts.size === 2) {
       const [a, b] = [...pts.values()], d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-      if (gap) setZoom(cam.zoom * d / gap);
+      if (gap) setZoom(cam.zoom * d / gap, { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 });
       gap = d; cam.cx -= dx * unit / 2; cam.cy -= dy * unit / 2;
     } else if (e.shiftKey || e.buttons & 6) { cam.cx -= dx * unit; cam.cy -= dy * unit; }
     else { cam.yaw -= dx * 0.01; cam.pitch = Math.max(-0.6, Math.min(1.2, cam.pitch + dy * 0.006)); }
@@ -155,7 +164,7 @@ function bindView() {
   });
   for (const t of ['pointerup', 'pointercancel']) c.addEventListener(t, e => { pts.delete(e.pointerId); gap = 0; });
   c.addEventListener('contextmenu', e => e.preventDefault());
-  c.addEventListener('wheel', e => { e.preventDefault(); setZoom(cam.zoom * Math.exp(-e.deltaY * 0.0012)); }, { passive: false });
+  c.addEventListener('wheel', e => { e.preventDefault(); setZoom(cam.zoom * Math.exp(-e.deltaY * 0.0012), e); }, { passive: false });
   c.addEventListener('keydown', e => {
     const k = { ArrowLeft: () => turn(-0.15), ArrowRight: () => turn(0.15), ArrowUp: () => { cam.pitch = Math.min(1.2, cam.pitch + 0.08); turn(0); }, ArrowDown: () => { cam.pitch = Math.max(-0.6, cam.pitch - 0.08); turn(0); }, '+': () => setZoom(cam.zoom * 1.15), '=': () => setZoom(cam.zoom * 1.15), '-': () => setZoom(cam.zoom / 1.15) }[e.key];
     if (k) { e.preventDefault(); k(); }

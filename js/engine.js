@@ -57,12 +57,16 @@ function parseModel(buf, p) {
   if (fl & 4) m.pri = take(Uint8Array, nf);
   if (fl & 8) m.alpha = take(Uint8Array, nf);
   if (fl & 32) m.agroups = take(Uint8Array, nf);
+  if (fl & 64) { // for each corner point: how many bones it follows, then each bone and its share of 255
+    const d = new Uint8Array(buf);
+    m.skin = Array.from({ length: nv }, () => { const n = d[p], s = d.subarray(p + 1, p + 1 + n * 2); p += 1 + n * 2; return s; });
+  }
   return m;
 }
 
 /* parts: [{model, dy, rc, rt, slot}]; colours: [[find, replace], ...] applied to the whole player. */
 function mergeModels(parts, colours, ambient = 0, contrast = 0) {
-  const X = [], Y = [], Z = [], G = [], S = [], seen = new Map();
+  const X = [], Y = [], Z = [], G = [], S = [], skin = [], seen = new Map();
   const nf = parts.reduce((n, p) => n + p.model.nf, 0);
   const o = {
     nf, a: new Uint16Array(nf), b: new Uint16Array(nf), c: new Uint16Array(nf), col: new Uint16Array(nf),
@@ -80,6 +84,7 @@ function mergeModels(parts, colours, ambient = 0, contrast = 0) {
       if (v === undefined) {
         v = X.length; seen.set(key, v);
         X.push(x); Y.push(y); Z.push(z); G.push(m.groups ? m.groups[i] : -1); S.push(slot);
+        skin.push(m.skin ? m.skin[i] : []);
       }
       return (ids[i] = v);
     };
@@ -100,6 +105,7 @@ function mergeModels(parts, colours, ambient = 0, contrast = 0) {
   }
   o.x = Float32Array.from(X); o.y = Float32Array.from(Y); o.z = Float32Array.from(Z);
   o.slot = Uint8Array.from(S); o.nv = X.length;
+  o.skin = skin;
   o.groups = Array.from({ length: 256 }, () => []);
   G.forEach((g, i) => { if (g >= 0) o.groups[g].push(i); });
   o.agroups = Array.from({ length: 256 }, () => []);
@@ -166,8 +172,28 @@ function lightModel(o, ambient, contrast) {
   }
 }
 
+/* The newer skeletal animations: the build has already worked out where each bone goes (see tools/skeletal.py). */
+function poseSkeletal(o, anim, frame) {
+  const x = o.x.slice(), y = o.y.slice(), z = o.z.slice(), alpha = Int16Array.from(o.alpha), m = anim.fr[frame];
+  const at = new Map(anim.bones.map((b, i) => [b, i * 12]));
+  o.skin.forEach((s, v) => {
+    if (!s.length) return;
+    const a = o.x[v], b = o.y[v], c = o.z[v], out = [0, 0, 0];
+    for (let i = 0; i < s.length; i += 2) {
+      const k = at.get(s[i]), w = s[i + 1] / 255;
+      if (k !== undefined) for (let r = 0; r < 3; r++) out[r] += ((m[k + r] * a + m[k + 3 + r] * b + m[k + 6 + r] * c) / 1000 + m[k + 9 + r] / 10) * w;
+    }
+    [x[v], y[v], z[v]] = out;
+  });
+  if (anim.al) anim.ag.forEach((groups, i) => {
+    for (const g of groups) for (const f of o.agroups[g]) alpha[f] = Math.max(0, Math.min(255, alpha[f] + anim.al[frame][i]));
+  });
+  return { x, y, z, alpha };
+}
+
 /* Applies one animation frame. Returns moved vertex positions and face transparency. */
 function poseModel(o, anim, frame) {
+  if (anim && anim.bones) return poseSkeletal(o, anim, frame);
   const x = o.x.slice(), y = o.y.slice(), z = o.z.slice(), alpha = Int16Array.from(o.alpha);
   let ox = 0, oy = 0, oz = 0;
   const steps = anim && anim.fr[frame];
@@ -285,11 +311,25 @@ class Renderer {
     return { px, py, pz };
   }
 
-  draw(o, pose, cam, time = 0) {
+  /* things: [[model, pose], ...]. Each is painted whole, the farthest first, as the client does. */
+  draw(things, cam, time = 0) {
+    const gl = this.gl;
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    if (this.layers.size) {
+      const s = new Float32Array(128);
+      for (const [id, i] of this.layers) {
+        const [, dir, speed] = this.info[id], t = (time / 20 * speed / 128) % 1;
+        if (dir === 1) s[i * 2 + 1] = -t; else if (dir === 3) s[i * 2 + 1] = t;
+        else if (dir === 2) s[i * 2] = -t; else if (dir === 4) s[i * 2] = t;
+      }
+      gl.uniform2fv(this.scroll, s);
+    }
+    const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+    things.map(([o, pose]) => { const at = this.project(pose, cam); return [mean(at.pz), o, pose, at]; })
+      .sort((a, b) => b[0] - a[0]).forEach(([, o, pose, at]) => this.paint(o, pose, at, cam));
+  }
+  paint(o, pose, { px, py, pz }, cam) {
     const gl = this.gl, W = this.canvas.width, H = this.canvas.height;
-    gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-    if (!o) return;
-    const { px, py, pz } = this.project(pose, cam);
     const faces = [];
     for (let f = 0; f < o.nf; f++) {
       const a = o.a[f], b = o.b[f], c = o.c[f];
@@ -310,15 +350,6 @@ class Renderer {
         v[k++] = hue; v[k++] = sat; v[k++] = o.lum[f * 3 + j]; v[k++] = al;
         v[k++] = o.uv[f * 6 + j * 2]; v[k++] = o.uv[f * 6 + j * 2 + 1]; v[k++] = layer;
       }
-    }
-    if (this.layers.size) {
-      const s = new Float32Array(128);
-      for (const [id, i] of this.layers) {
-        const [, dir, speed] = this.info[id], t = (time / 20 * speed / 128) % 1;
-        if (dir === 1) s[i * 2 + 1] = -t; else if (dir === 3) s[i * 2 + 1] = t;
-        else if (dir === 2) s[i * 2] = -t; else if (dir === 4) s[i * 2] = t;
-      }
-      gl.uniform2fv(this.scroll, s);
     }
     gl.bufferData(gl.ARRAY_BUFFER, v, gl.DYNAMIC_DRAW);
     gl.drawArrays(gl.TRIANGLES, 0, order.length * 3);

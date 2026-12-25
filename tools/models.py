@@ -1,11 +1,11 @@
 """Decode OSRS models, frames, textures and sprites. Ported from RuneLite's cache library (BSD-2-Clause)."""
-import struct
+import math, struct
 from osrscache import Buf
 
 
 class Model:
     __slots__ = ('nv', 'nf', 'vx', 'vy', 'vz', 'a', 'b', 'c', 'col', 'rt', 'pri', 'prio', 'alpha',
-                 'tex', 'tc', 'ta', 'tb', 'tcc', 'groups', 'agroups', 'maya')
+                 'tex', 'tc', 'ta', 'tb', 'tcc', 'groups', 'agroups', 'maya', 'skin')
 
 
 def _verts(d, m, flags, xo, yo, zo, go):
@@ -19,6 +19,13 @@ def _verts(d, m, flags, xo, yo, zo, go):
         m.vx.append(px); m.vy.append(py); m.vz.append(pz)
     if go is not None:
         m.groups = list(d[go:go + m.nv])
+
+
+def _skin(d, m, o):
+    """Which bones each vertex follows, and how much of 255: [[(bone, weight), ...], ...]."""
+    m.skin = []
+    for _ in range(m.nv):
+        n = d[o]; m.skin.append([(d[o + 1 + k * 2], d[o + 2 + k * 2]) for k in range(n)]); o += 1 + n * 2
 
 
 def _faces(d, m, idx, types):
@@ -84,6 +91,7 @@ def _new(d, m, kind):
     o_tri = take(simple * 6)
     _verts(d, m, vflag, o_x, o_y, o_z, o_vg if vg == 1 else None)
     m.maya = maya == 1
+    if m.maya: _skin(d, m, o_vg + (nv if vg == 1 else 0))
     m.col = _u16s(d, o_col, nf)
     if rt == 1: m.rt = _s8s(d, o_rt, nf)
     if pr == 255: m.pri = list(d[o_pr:o_pr + nf])
@@ -134,6 +142,7 @@ def _old(d, m, kind):
     o_x, o_y, o_z = take(lx), take(ly), take(lz)
     _verts(d, m, vflag, o_x, o_y, o_z, o_vg if vg == 1 else None)
     m.maya = maya == 1
+    if m.maya: _skin(d, m, o_vg + (nv if vg == 1 else 0))
     m.col = _u16s(d, o_col, nf)
     if pr == 255: m.pri = list(d[o_pr:o_pr + nf])
     else: m.prio = pr
@@ -158,10 +167,11 @@ def _old(d, m, kind):
     return m
 
 
-def pack(m):
-    """Compact little-endian model for the web viewer (see js/model.js)."""
+def pack(m, skin=False):
+    """Compact little-endian model for the web viewer (see parseModel in js/engine.js)."""
+    skin = skin and m.skin
     fl = ((m.groups is not None) | (m.rt is not None) << 1 | (m.pri is not None) << 2 |
-          (m.alpha is not None) << 3 | (m.tex is not None) << 4 | (m.agroups is not None) << 5)
+          (m.alpha is not None) << 3 | (m.tex is not None) << 4 | (m.agroups is not None) << 5 | bool(skin) << 6)
     nt = len(m.ta) if m.tex else 0
     o = [struct.pack('<HHHBB', m.nv, m.nf, nt, fl, m.prio & 255)]
     for v in (m.vx, m.vy, m.vz):
@@ -178,6 +188,7 @@ def pack(m):
     if m.pri is not None: o.append(bytes(m.pri))
     if m.alpha is not None: o.append(bytes(m.alpha))
     if m.agroups is not None: o.append(bytes(m.agroups))
+    if skin: o.append(bytes(q for s in m.skin for q in (len(s), *(x for p in s for x in p))))
     b = b''.join(o)
     return b + b'\0' * (-len(b) % 4)
 
@@ -236,3 +247,54 @@ def frame(d, types):
         out.append([i, v.smart() if f & 1 else z, v.smart() if f & 2 else z, v.smart() if f & 4 else z])
         last = i
     return out
+
+
+def join(ms):
+    """Several decoded models as one, with every optional list filled in."""
+    o = Model()
+    for k in Model.__slots__: setattr(o, k, [])
+    o.nv = o.nf = 0; o.prio, o.maya = 0, False
+    for m in ms:
+        o.vx += m.vx; o.vy += m.vy; o.vz += m.vz
+        for k in ('a', 'b', 'c'): getattr(o, k).extend(v + o.nv for v in getattr(m, k))
+        textured, first = bool(m.tex), len(o.ta)
+        o.col += m.col; o.rt += m.rt or [0] * m.nf; o.alpha += m.alpha or [0] * m.nf
+        o.pri += m.pri or [min(11, max(0, m.prio))] * m.nf
+        o.tex += m.tex if textured else [-1] * m.nf
+        o.tc += [k + first if k >= 0 else k for k in m.tc] if textured else [-1] * m.nf
+        if textured:
+            for k in ('ta', 'tb', 'tcc'): getattr(o, k).extend(v + o.nv for v in getattr(m, k))
+        o.skin += m.skin or [()] * m.nv
+        o.groups += m.groups or [-1] * m.nv; o.agroups += m.agroups or [-1] * m.nf
+        o.nv += m.nv; o.nf += m.nf
+    return o
+
+
+def pose(m, types, groups, steps):
+    """Apply one animation frame, the same way as poseModel in js/engine.js."""
+    by, faces = {}, {}
+    for i, g in enumerate(m.groups): by.setdefault(g, []).append(i)
+    for i, g in enumerate(m.agroups): faces.setdefault(g, []).append(i)
+    x, y, z = m.vx, m.vy, m.vz
+    ox = oy = oz = 0
+    for t, dx, dy, dz in steps:
+        kind, vs = types[t], [v for g in groups[t] for v in by.get(g, ())]
+        if kind == 0:
+            n = len(vs) or 1
+            ox, oy, oz = sum(x[v] for v in vs) / n + dx, sum(y[v] for v in vs) / n + dy, sum(z[v] for v in vs) / n + dz
+        elif kind == 1:
+            for v in vs: x[v] += dx; y[v] += dy; z[v] += dz
+        elif kind == 2:
+            (sx, cx), (sy, cy), (sz, cz) = ((math.sin(a * math.pi / 128), math.cos(a * math.pi / 128)) for a in (dx, dy, dz))
+            for v in vs:
+                a, b, c = x[v] - ox, y[v] - oy, z[v] - oz
+                a, b = b * sz + a * cz, b * cz - a * sz
+                b, c = b * cx - c * sx, b * sx + c * cx
+                a, c = c * sy + a * cy, c * cy - a * sy
+                x[v], y[v], z[v] = a + ox, b + oy, c + oz
+        elif kind == 3:
+            for v in vs:
+                x[v] = (x[v] - ox) * dx / 128 + ox; y[v] = (y[v] - oy) * dy / 128 + oy; z[v] = (z[v] - oz) * dz / 128 + oz
+        elif kind == 5:
+            for g in groups[t]:
+                for f in faces.get(g, ()): m.alpha[f] = max(0, min(255, m.alpha[f] + dx * 8))

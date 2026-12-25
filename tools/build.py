@@ -9,12 +9,12 @@ import argparse, colorsys, gzip, hashlib, json, multiprocessing as mp, os, re, s
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from osrscache import Buf, Cache
-import attacks, icons, models
+import attacks, icons, models, pets, skeletal
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT = os.path.expanduser('~/.runelite/jagexcache/oldschool/LIVE')
 CONFIG, MODELS, SPRITES, TEXTURES, FRAMES, FRAMEMAPS = 2, 7, 8, 9, 0, 1
-KIT, ENUM, ITEM, SEQ, SPOT, DBROW = 3, 8, 10, 12, 13, 38
+KIT, ENUM, NPC, ITEM, SEQ, SPOT, DBROW = 3, 8, 9, 10, 12, 13, 38
 SHARD = 40            # models per download
 ICON_COLS, ICON_ROWS = 28, 32
 
@@ -207,7 +207,7 @@ def read_seq(d):
         elif o == 12: n = b.u8(); b.p += 4 * n
         elif o == 13: s['maya'] = b.i32()
         elif o == 14: n = b.u16(); b.p += 8 * n
-        elif o == 15: b.p += 4
+        elif o == 15: s['from'], s['to'] = b.u16(), b.u16()
         elif o == 17: n = b.u8(); b.p += n
         elif o == 18: b.string()
         else: raise ValueError(f'seq opcode {o}')
@@ -260,16 +260,19 @@ def _init(folder, tex):
     _c, _tex = Cache(folder), tex
 
 
-def job_model(i):
+def job_model(a):
+    i, skin = a
     d = _c.group(MODELS, i)
     if d is None:
         return i, None, None, False
     m = models.decode(d)
-    return i, models.pack(m), sorted(set(m.tex) - {-1}) if m.tex else [], m.maya and m.groups is None
+    return i, models.pack(m, skin), sorted(set(m.tex) - {-1}) if m.tex else [], m.groups is None and not (skin and m.skin)
 
 
 def job_icon(a):
     k, t = a
+    if 'pet' in t:
+        return k, pets.picture([models.decode(_c.group(MODELS, i)) for i in t['m']], t, t['pet'], _tex)
     d = _c.group(MODELS, t['inv']) if 'inv' in t else None
     try:
         return k, icons.draw(models.decode(d), t, _tex) if d else None
@@ -383,6 +386,16 @@ def main():
             if x >= 0 and x not in known and x in raw: held[x] = record(read_item(raw[x]))
     log(f'{len(lists)} attack styles, {len(specials)} special attacks, {len(effects)} effects, {len(held)} held items')
 
+    # --- pets, listed after the items and worn in a slot of their own
+    followers = pets.find(c.files(CONFIG, NPC))
+    for i, t in followers:
+        r = {'i': pets.OFFSET + i, 'n': t['name'], 's': [pets.SLOT], 'm': t['m']}
+        for k, usual in (('rc', None), ('rt', None), ('w', 128), ('h', 128), ('am', 0), ('ct', 0), ('stand', None), ('walk', None)):
+            if t.get(k, usual) != usual: r[k] = t[k]
+        wanted |= {t[k] for k in ('stand', 'walk') if k in t}
+        rec.append(r)
+    log(f'{len(followers)} pets')
+
     # --- textures
     tex, texels = {}, {}
     for i, d in c.files(TEXTURES, 0).items():
@@ -398,6 +411,33 @@ def main():
     for l in [k['m'] for k in kits.values()] + [r.get('m', []) + r.get('f', []) for r in rec + list(held.values())] + [[e['m'] for e in effects.values()]]:
         for m in l:
             if m not in want: want.add(m); order_m.append(m)
+    skinned, used = set(), {}     # models that need their bones, and the bones each skeletal animation has to move
+    for _, t in followers:
+        moves = [t[k] for k in ('stand', 'walk') if k in t and 'maya' in seqs[t[k]]]
+        if moves:
+            skinned.update(t['m'])
+            bones = {b for m in t['m'] for v in models.decode(c.group(MODELS, m)).skin or () for b, _ in v}
+            for i in moves: used.setdefault(i, set()).update(bones)
+    maps, frames, done = {}, {}, {}
+    def read_anim(i):
+        """(bone types, bone groups, frames) of an animation, or a dict for the newer skeletal kind."""
+        s = seqs[i]
+        if 'maya' in s:
+            if i not in done:
+                done[i] = skeletal.animate(c.files(skeletal.CURVES, s['maya'] >> 16)[s['maya'] & 0xffff], lambda k: c.group(FRAMEMAPS, k), s['to'] - s['from'], used[i])
+            return done[i]
+        fr, fm = [], None
+        for g, f in s['fr']:
+            if g not in frames: frames[g] = c.files(FRAMES, g)
+            d = frames[g].get(f)
+            if d is None: fr.append([]); continue
+            k = d[0] << 8 | d[1]
+            if k not in maps: maps[k] = models.framemap(c.group(FRAMEMAPS, k))
+            fm = k; fr.append(models.frame(d, maps[k][0]))
+        return *maps[fm], fr
+    def pet_job(t):
+        a = read_anim(t['stand']) if 'stand' in t else None
+        return {**t, 'pet': a if isinstance(a, dict) else a and (a[0], a[1], a[2][0])}
     index, blobs, texused, nogroup = {}, [], set(), 0
     shard, n, size, off = [], 0, 0, 0
     def flush():
@@ -406,7 +446,7 @@ def main():
         open(os.path.join(out, 'models', f'{n}.bin'), 'wb').write(z)
         shard, n, off = [], n + 1, 0
     with mp.Pool(initializer=_init, initargs=(a.cache, texels)) as pool:
-        for i, blob, tx, maya in pool.imap(job_model, order_m, 32):
+        for i, blob, tx, maya in pool.imap(job_model, [(m, m in skinned) for m in order_m], 32):
             if blob is None: bad += 1; continue
             index[i] = [n, off]; off += len(blob); shard.append(blob); texused.update(tx); nogroup += maya
             if len(shard) == SHARD: flush()
@@ -416,14 +456,15 @@ def main():
         keep = ('inv', 'zm', 'xa', 'ya', 'za', 'xo', 'yo', 'rs', 'am', 'ct', 'rc', 'rt')
         def save(k):
             atl.save(os.path.join(out, 'icons', f'{k}.webp'), lossless=True, method=4, exact=False)
-        for k, px in pool.imap(job_icon, [(k, {x: t[x] for x in keep if x in t}) for k, t in enumerate(items)], 16):
+        pics = [{x: t[x] for x in keep if x in t} for t in items] + [pet_job(t) for _, t in followers]
+        for k, px in pool.imap(job_icon, enumerate(pics), 16):
             if k % per == 0:
                 if atl: save(k // per - 1)
                 atl = Image.new('RGBA', (ICON_COLS * 36, ICON_ROWS * 32))
             if px: atl.paste(Image.frombytes('RGBA', (36, 32), px), (k % per % ICON_COLS * 36, k % per // ICON_COLS * 32))
             else: miss += 1
-        save((len(items) - 1) // per)
-    log(f'{len(items)} icons ({miss} blank)')
+        save((len(pics) - 1) // per)
+    log(f'{len(pics)} icons ({miss} blank)')
     for r in list(kits.values()) + rec + list(held.values()):
         texused.update(b for _, b in r.get('rt', ()))
     texinfo = {}
@@ -438,24 +479,18 @@ def main():
                 if g in r: r[g] = [x for x in r[g] if x in index]
 
     # --- animations
-    maps, anims, skipped = {}, {}, []
+    anims = {}
     for i in sorted(wanted):
-        s = seqs[i]
-        if 'fr' not in s: skipped.append(i); continue
-        groups, fr, fm = {}, [], None
-        for g, f in s['fr']:
-            if g not in groups: groups[g] = c.files(FRAMES, g)
-            d = groups[g].get(f)
-            if d is None: fr.append([]); continue
-            k = d[0] << 8 | d[1]
-            if k not in maps: maps[k] = models.framemap(c.group(FRAMEMAPS, k))
-            fm = k; fr.append(models.frame(d, maps[k][0]))
-        dump(f'anims/{i}.json', {'t': maps[fm][0], 'g': maps[fm][1], 'len': s['len'], 'step': s['step'], 'l': s['l'], 'r': s['r'], 'fr': fr})
+        s, got = seqs[i], read_anim(i)
+        if isinstance(got, dict):
+            dump(f'anims/{i}.json', got); anims[i] = len(got['fr']); continue
+        types, groups, fr = got
+        dump(f'anims/{i}.json', {'t': types, 'g': groups, 'len': s['len'], 'step': s['step'], 'l': s['l'], 'r': s['r'], 'fr': fr})
         anims[i] = len(fr)
-    log(f'{len(anims)} animations' + (f'; skipped (newer skeletal format): {skipped}' if skipped else ''))
+    log(f'{len(anims)} animations, {len(done)} of them skeletal')
 
     # --- interface art
-    ui = [156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 170, 174, 179, 297, 308, 309, 310, 311, 312, 313, 314, 315, 172, 535, 899] + [e[2] for e in EMOTES]
+    ui = [1523, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 170, 174, 179, 297, 308, 309, 310, 311, 312, 313, 314, 315, 172, 535, 899] + [e[2] for e in EMOTES]
     for i in ui:
         mw, mh, ox, oy, w, h, px = models.sprites(c.group(SPRITES, i))[0]
         Image.frombytes('RGBA', (w, h), px).save(os.path.join(out, 'ui', f'{i}.png'))

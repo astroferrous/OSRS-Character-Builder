@@ -2,7 +2,13 @@
 import gzip, json, os, struct, unittest
 
 DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data')
-load = lambda n: json.load(open(os.path.join(DATA, n), encoding='utf-8'))
+
+
+def load(name):
+    with open(os.path.join(DATA, name), encoding='utf-8') as f:
+        return json.load(f)
+
+
 core, items = load('core.json'), load('items.json')
 
 
@@ -15,6 +21,9 @@ class Data(unittest.TestCase):
             nv, nf, nt, flags, _ = struct.unpack_from('<HHHBB', shards[n], off)
             size = 8 + nv * 6 + nf * 8 + (nf * 4 + nt * 6 if flags & 16 else 0) + (nv if flags & 1 else 0)
             size += nf * bin(flags & 0b101110).count('1')
+            if flags & 64:
+                for _ in range(nv):
+                    size += 1 + shards[n][off + size] * 2
             self.assertLessEqual(off + size, len(shards[n]), i)
             corners = struct.unpack_from(f'<{nf * 3}H', shards[n], off + 8 + nv * 6)
             self.assertLess(max(corners, default=0), max(nv, 1), i)
@@ -66,6 +75,19 @@ class Data(unittest.TestCase):
         for i in core['held'].values():
             for m in i.get('m', []) + i.get('f', []):
                 self.assertIn(str(m), core['models'], i)
+
+    def test_pets_have_names_models_and_animations(self):
+        pets = [i for i in items if i['s'] == [14]]
+        self.assertGreater(len(pets), 250)
+        names = [p['n'] for p in pets]
+        self.assertEqual(sorted(names), sorted(set(names)), 'same-named pets need a label in tools/pets.py')
+        for p in pets:
+            for a in {p.get('stand'), p.get('walk')} - {None}:
+                d = load(f'anims/{a}.json')
+                self.assertEqual(len(d['len']), len(d['fr']), p)
+                if 'bones' in d:
+                    self.assertTrue(all(len(f) == 12 * len(d['bones']) for f in d['fr']), p)
+                    self.assertTrue(d['bones'], p)
 
     def test_two_handed_weapons_cover_the_shield(self):
         by = {i['n']: i for i in items}

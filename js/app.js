@@ -6,7 +6,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const SLOTS = [
   [0, 'Head', 156, 2, 1], [1, 'Cape', 157, 1, 2], [2, 'Neck', 158, 2, 2], [13, 'Ammo', 166, 3, 2],
   [3, 'Weapon', 159, 1, 3], [4, 'Body', 161, 2, 3], [5, 'Shield', 162, 3, 3], [7, 'Legs', 163, 2, 4],
-  [9, 'Hands', 164, 1, 5], [10, 'Feet', 165, 2, 5], [12, 'Ring', 160, 3, 5],
+  [9, 'Hands', 164, 1, 5], [10, 'Feet', 165, 2, 5], [12, 'Ring', 160, 3, 5], [14, 'Pet', 1523, 3, 4],
 ];
 const SLOT_NAME = Object.fromEntries(SLOTS.map(s => [s[0], s[1]]));
 /* Order and body-part slot of each style; the slot is what an item covers when it hides that part. */
@@ -16,12 +16,12 @@ const STANCE = ['Stand', 'Walk', 'Run'], STANCE_ANIM = [808, 819, 824];
 const LISTS = [['emotes', 'Emotes'], ['specials', 'Special attacks'], ['spells', 'Spells']], FX = 20; // FX: slot number given to effects
 const FRAMES = [['head', 'Head and shoulders'], ['full', 'Full body'], ['view', 'Current view']];
 const BACKS = [['', 'None'], ['#494034', 'Stone'], ['#2b4a6b', 'Blue'], ['#3f5a2a', 'Green'], ['#6b1f1c', 'Red'], ['#4b2f63', 'Purple'], ['#0e0e0c', 'Black'], ['#e8e2d2', 'Parchment']];
-const DIST = 900;
+const DIST = 900, PET = 14;
 
-const state = { g: 0, s: {}, c: {}, e: {}, p: 's0' };
+const state = { g: 0, s: {}, c: {}, e: {}, p: 's0', left: false }; // left: which side of the picture the pet stands on
 const cam = { yaw: 0.35, pitch: 0.12, zoom: 1, cx: 0, cy: 0 };
 let shot = { frame: 'head', back: '' }, slotFilter = null, limit = 90;
-let poseList = 'emotes', effect = null, animId = null;
+let poseList = 'emotes', effect = null, animId = null, pet = null, petTime = 0;
 let renderer, model = null, anim = null, frame = 0, clock = 0, playing = true, last = 0, dirty = true, job = 0;
 
 /* ------------------------------------------------------------ Build <-> link */
@@ -29,24 +29,26 @@ const style = part => Data.core.styles[part].find(s => s.k[0] === state.s[part])
 
 function defaults() {
   const find = (part, name) => (Data.core.styles[part].find(s => s.n === name) || Data.core.styles[part][0]).k[0];
-  state.g = 0; state.e = {}; state.p = 's0';
+  state.g = 0; state.e = {}; state.p = 's0'; state.left = false;
   state.s = { hair: find('hair', 'Bald'), jaw: find('jaw', 'Goatee'), torso: find('torso', 'Plain'), arms: find('arms', 'Regular'), hands: find('hands', 'Basic'), legs: find('legs', 'Plain'), feet: find('feet', 'Basic') };
   state.c = { hair: 0, torso: 0, legs: 0, feet: 0, skin: 0 };
 }
-/* g . styles . colours . items . pose, e.g. #0.0-10-18-26-33-36-42.0-0-0-0-0.4151-1127.s0
+/* g . styles . colours . items . pose, e.g. #0.0-10-18-26-33-36-42.0-0-0-0-0.4151-1127.s0, then .l if the pet is on the left.
+   A pet is listed with the items, as its NPC id plus 100000.
    Poses: s0-s2 stand, walk, run; e<id> emote; c<id> spell; a<n> the weapon's nth attack; x its special; y the shield's. */
 function encode() {
-  return [state.g, STYLES.map(s => state.s[s[0]]).join('-'), COLOURS.map(c => state.c[c[0]]).join('-'), Object.values(state.e).join('-'), state.p].join('.');
+  return [state.g, STYLES.map(s => state.s[s[0]]).join('-'), COLOURS.map(c => state.c[c[0]]).join('-'), Object.values(state.e).join('-'), state.p, ...(state.left && state.e[PET] ? ['l'] : [])].join('.');
 }
 function decode(text) {
   defaults();
-  const [g, s, c, e, p] = text.replace(/^#/, '').split('.');
+  const [g, s, c, e, p, side] = text.replace(/^#/, '').split('.');
   if (p === undefined) return false;
   state.g = g === '1' ? 1 : 0;
   s.split('-').forEach((v, i) => { if (STYLES[i] && Data.core.styles[STYLES[i][0]].some(x => x.k[0] === +v)) state.s[STYLES[i][0]] = +v; });
   c.split('-').forEach((v, i) => { if (COLOURS[i] && Data.core.palettes[COLOURS[i][0]][+v] !== undefined) state.c[COLOURS[i][0]] = +v; });
   for (const id of e.split('-')) if (Data.byId.has(+id)) wear(Data.byId.get(+id));
   if (/^(s[0-2]|a\d|x|y)$/.test(p) || Data.core.emotes.some(x => 'e' + x[1] === p) || Data.core.spells.some(x => 'c' + x[1] === p)) state.p = p;
+  state.left = side === 'l';
   fixPose();
   return true;
 }
@@ -93,10 +95,30 @@ async function loadEffect(id, up) {
   return { model: mergeModels([{ model: m, slot: FX, rc: e.rc, rt: e.rt }], [], e.am, e.ct), anim: a, up, w: (e.w ?? 128) / 128, h: (e.h ?? 128) / 128 };
 }
 
+/* A pet stands beside you, or walks with you. */
+async function loadPet() {
+  const it = wearing(PET);
+  if (!it) return null;
+  const [stand, walk, ...models] = await Promise.all([it.stand, it.walk].map(a => a === undefined ? null : Data.anim(a)).concat(it.m.map(id => Data.model(id))));
+  const o = mergeModels(models.map(m => ({ model: m, slot: PET, rc: it.rc, rt: it.rt })), [], it.am, it.ct);
+  const p = { id: it.i, model: o, stand, walk: walk || stand, w: (it.w ?? 128) / 128, h: (it.h ?? 128) / 128 }, rest = poseModel(o, stand, 0);
+  // Room it needs: from the character's middle to its middle, and from there to its far edge.
+  p.half = Math.max(...rest.x.map(Math.abs)) * p.w; p.away = 50 + p.half; p.tall = -Math.min(...rest.y) * p.h;
+  return p;
+}
+const petAnim = () => /^s[12]$/.test(state.p) ? pet.walk : pet.stand;
+function petFrame() {
+  const a = petAnim();
+  if (!a) return 0;
+  let t = petTime / 20 % total(a), i = 0;
+  while (i < a.len.length - 1 && t >= Math.max(1, a.len[i])) t -= Math.max(1, a.len[i++]);
+  return i;
+}
+
 async function buildModel() {
   const mine = ++job, core = Data.core, g = state.g, key = g ? 'f' : 'm', worn = {}, hidden = new Set();
   const p = poseAnim();
-  const [act, stand, nextEffect] = await Promise.all([Data.anim(p.id), Data.anim(stanceAnim(0)), p.fx ? loadEffect(p.fx, p.up) : null]);
+  const [act, stand, nextEffect, nextPet] = await Promise.all([Data.anim(p.id), Data.anim(stanceAnim(0)), p.fx ? loadEffect(p.fx, p.up) : null, loadPet()]);
   const nextAnim = p.once ? thenStand(act, stand, Math.max(40, nextEffect ? total(nextEffect.anim) - total(act) : 0)) : act;
   for (const [slot, id] of Object.entries(state.e)) {
     const it = Data.byId.get(id);
@@ -125,6 +147,8 @@ async function buildModel() {
   for (const [k] of COLOURS) if (state.c[k]) swap.push([r[k][0], r[k][state.c[k]]]);
   for (const k in core.second) swap.push([core.second[k][0], core.second[k][1][state.c[k]]]);
   model = mergeModels(wanted, swap); effect = nextEffect;
+  if (nextPet?.id !== pet?.id) petTime = 0;
+  pet = nextPet;
   if (effect) effect.joined = joinModels(model, effect.model);
   const nextId = state.p + ':' + p.id;
   if (animId !== nextId || anim.fr.length !== nextAnim.fr.length) { animId = nextId; anim = nextAnim; frame = 0; clock = 0; $('frame').max = anim.fr.length - 1; }
@@ -148,17 +172,28 @@ function fail(e) {
 }
 
 /* ------------------------------------------------------------ 3D view */
-function bounds(pose, camera, slots) {
-  const { px, py } = renderer.project(pose, camera), b = { x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9 };
+function bounds(pose, camera, slots, b = { x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9 }) {
+  const { px, py } = renderer.project(pose, camera);
   for (let i = 0; i < px.length; i++) if (!slots || slots.includes(model.slot[i])) {
     b.x0 = Math.min(b.x0, px[i]); b.x1 = Math.max(b.x1, px[i]); b.y0 = Math.min(b.y0, py[i]); b.y1 = Math.max(b.y1, py[i]);
   }
   return b;
 }
-const fit = () => Math.min(renderer.canvas.height / 265, renderer.canvas.width / 190);
+/* With a pet, the view turns around the middle of the pair and is wide enough for both. */
+const span = () => pet ? pet.away + pet.half - 35 : 0;
+const fit = () => Math.min(renderer.canvas.height / Math.max(265, pet ? pet.tall + 65 : 0), renderer.canvas.width / (190 + span()));
 const viewCam = () => ({ yaw: cam.yaw, pitch: cam.pitch, dist: DIST, cx: cam.cx, cy: cam.cy, scale: fit() * cam.zoom });
-/* The character, with the effect if one is showing at this moment. */
+/* Everything in the picture, as [model, pose] pairs. */
 function scene() {
+  const you = character();
+  if (!pet) return [you];
+  const side = state.left ? -1 : 1, mid = span() / 2, beside = poseModel(pet.model, petAnim(), petFrame());
+  you[1].x = you[1].x.map(x => x - mid * side);
+  beside.x = beside.x.map(x => x * pet.w + (pet.away - mid) * side); beside.y = beside.y.map(y => y * pet.h); beside.z = beside.z.map(z => z * pet.w);
+  return [you, [pet.model, beside]];
+}
+/* The character, with the effect if one is showing at this moment. */
+function character() {
   const pose = poseModel(model, anim, frame);
   if (effect) {
     let t = clock / 20, i = 0;
@@ -168,13 +203,11 @@ function scene() {
   }
   return [model, pose];
 }
-function drawScene(camera, now) {
-  if (!model) return renderer.draw(null);
-  const [m, pose] = scene();
-  renderer.draw(m, pose, camera, now);
+function drawScene(camera, now, alone) {
+  renderer.draw(!model ? [] : alone ? [character()] : scene(), camera, now);
 }
 const drawView = now => drawScene(viewCam(), now);
-const moving = () => model && model.tex.some(t => t >= 0 && Data.core.textures[t] && Data.core.textures[t][2]);
+const moving = () => [model, pet && pet.model].some(m => m && m.tex.some(t => t >= 0 && Data.core.textures[t] && Data.core.textures[t][2]));
 function tick(now) {
   requestAnimationFrame(tick);
   const dt = Math.min(200, now - last); last = now;
@@ -184,6 +217,7 @@ function tick(now) {
     while (clock >= len) { clock -= len; frame = (frame + 1) % anim.fr.length; len = Math.max(1, anim.len[frame]) * 20; dirty = true; }
     if (dirty) $('frame').value = frame;
     if (effect) dirty = true;
+    if (pet) { const f = petFrame(); petTime += dt; if (petFrame() !== f) dirty = true; }
   }
   if (dirty || (playing && moving())) { drawView(now); dirty = false; }
 }
@@ -233,7 +267,7 @@ function bindView() {
   $('zoom-out').onclick = () => setZoom(cam.zoom / 1.25);
   $('recentre').onclick = () => { Object.assign(cam, { yaw: 0.35, pitch: 0.12, zoom: 1, cx: 0, cy: 0 }); turn(0); };
   $('play').onclick = () => setPlaying(!playing);
-  $('frame').oninput = e => { setPlaying(false); frame = +e.target.value; dirty = true; shotSoon(); };
+  $('frame').oninput = e => { setPlaying(false); frame = +e.target.value; petTime = anim.len.slice(0, frame).reduce((t, n) => t + Math.max(1, n) * 20, 0); dirty = true; shotSoon(); };
   new ResizeObserver(resize).observe(c);
 }
 function setPlaying(on) { playing = on; $('play').textContent = on ? 'Pause' : 'Play'; clock = 0; if (!on) shotSoon(); }
@@ -244,7 +278,7 @@ function shotCam(size) {
   if (shot.frame === 'view') { c.scale *= size / Math.min(renderer.canvas.width, renderer.canvas.height); return c; }
   const pose = poseModel(model, anim, frame);
   if (shot.frame === 'full') {
-    const b = bounds(scene()[1], c);
+    const b = scene().reduce((b, [, p]) => bounds(p, c, null, b), undefined);
     c.cx = (b.x0 + b.x1) / 2; c.cy = (b.y0 + b.y1) / 2; c.scale = size * 0.92 / Math.max(b.x1 - b.x0, b.y1 - b.y0);
     return c;
   }
@@ -258,7 +292,7 @@ function takePicture(size) {
   const c = renderer.canvas, w = c.width, h = c.height, big = Math.min(4096, size * 2);
   const camera = shotCam(big);
   c.width = c.height = big;
-  drawScene(camera, last);
+  drawScene(camera, last, shot.frame === 'head');
   const out = el('canvas', { width: size, height: size }), g = out.getContext('2d');
   if (shot.back) { g.fillStyle = shot.back; g.fillRect(0, 0, size, size); }
   g.imageSmoothingQuality = 'high';
@@ -398,6 +432,7 @@ function paint() {
     x.setAttribute('aria-label', 'Take off ' + it.n);
     return el('li', {}, el('span', { textContent: it.n }), x);
   });
+  if (state.e[PET]) list.push(el('li', {}, el('button', { className: 'stone', textContent: 'Move pet to the ' + (state.left ? 'right' : 'left'), onclick: () => { state.left = !state.left; changed(); } })));
   $('slot-info').replaceChildren(list.length ? el('ul', {}, ...list) : el('p', { textContent: 'Pick a slot or search, then choose an item to put it on.' }));
   const moves = attacks().map(([n], i) => [n, 'a' + i]);
   for (const p of ['x', 'y']) if (special(p)) moves.push(['Special' + (special(p).n ? ': ' + special(p).n : ' attack'), p]);
@@ -411,7 +446,7 @@ function paint() {
   for (const b of $('backgrounds').querySelectorAll('button')) press(b, b.dataset.k === shot.back);
   $('shot-box').style.background = shot.back;
   $('all-slots').hidden = slotFilter === null;
-  $('q').placeholder = slotFilter === null ? 'Search all items' : `Search ${SLOT_NAME[slotFilter].toLowerCase()} items`;
+  $('q').placeholder = slotFilter === null ? 'Search all items and pets' : slotFilter === PET ? 'Search pets' : `Search ${SLOT_NAME[slotFilter].toLowerCase()} items`;
   paintResults(); paintSaved();
 }
 function paintResults() {
@@ -425,11 +460,11 @@ function paintResults() {
   const names = new Map();
   found.forEach(i => names.set(i.n, (names.get(i.n) || 0) + 1));
   const note = slotFilter === 12 || slotFilter === 13 ? ' These don\'t show on your character, the same as in game.' : '';
-  $('count').textContent = (found.length ? `${found.length.toLocaleString('en-GB')} item${found.length === 1 ? '' : 's'}.` : 'No items match. Try fewer words.') + note;
+  $('count').textContent = (found.length ? `${found.length.toLocaleString('en-GB')} ${slotFilter === PET ? 'pet' : 'item'}${found.length === 1 ? '' : 's'}.` : `No ${slotFilter === PET ? 'pets' : 'items'} match. Try fewer words.`) + note;
   $('results').replaceChildren(...found.slice(0, limit).map(i => {
     const on = state.e[i.s[0]] === i.i;
     const b = el('button', { className: 'item', onclick: () => { if (on) delete state.e[i.s[0]]; else wear(i); changed(); } }, icon(i), el('span', { textContent: i.n }));
-    if (names.get(i.n) > 1) b.append(el('small', { textContent: 'ID ' + i.i }));
+    if (names.get(i.n) > 1 && i.s[0] !== PET) b.append(el('small', { textContent: 'ID ' + i.i }));
     return press(b, on);
   }));
   if (found.length > limit) $('results').append(el('button', { className: 'stone more', textContent: 'Show more', onclick: () => { limit += 180; paintResults(); } }));

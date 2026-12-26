@@ -7,7 +7,7 @@ Build an Old School RuneScape character from the real in-game models and save it
 | **Look** | Body type, hair, facial hair, top, sleeves, wrists, bottoms, shoes and every colour in the game's character creator |
 | **Gear** | Search and wear any equippable item, by slot or across all of them. The Pet slot puts a pet beside the character, on either side |
 | **Pose** | Stand, walk, run, an emote or a spell, the worn weapon's attacks, and special attacks with their effects. Choosing a special attack puts its weapon on. Pause and drag the slider to choose the exact frame |
-| **Save** | Head and shoulders, full body or the current view, 256 to 2048 pixels, transparent or on a colour. Also copies a link to the character and keeps characters on the device |
+| **Save** | Head and shoulders, full body or the current view, 256 to 2048 pixels, transparent or on a colour. Also copies a link to the character, keeps characters on the device, and backs them up to a file that loads in another browser or at another address |
 
 Drag to turn the character, scroll or pinch to zoom in on the spot under the mouse or your fingers, and hold Shift while dragging to move it.
 

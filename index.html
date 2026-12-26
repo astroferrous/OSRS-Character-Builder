@@ -16,6 +16,10 @@
     <button id="reset" class="stone">Start over</button>
   </div>
 </header>
+<aside id="moving" hidden>
+  <p>This page is moving to a new address, and your saved characters won't follow by themselves. Back them up now, then load the backup on the new page.</p>
+  <button id="moving-backup" class="stone go">Back up</button>
+</aside>
 <main>
   <section id="stage" class="window" aria-label="Your character">
     <div class="view">
@@ -89,6 +93,11 @@
       <button id="keep" class="stone">Save on this device</button>
     </div>
     <div id="saved"></div>
+    <div class="pair backups">
+      <button id="backup" class="stone">Back up saved</button>
+      <button id="restore" class="stone">Load a backup</button>
+    </div>
+    <input id="backup-file" type="file" accept=".json,application/json" hidden>
   </section>
 </main>
 <footer>Game models and images belong to Jagex. This is an unofficial fan tool and isn't endorsed by Jagex. <span id="date"></span></footer>

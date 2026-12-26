@@ -329,10 +329,53 @@ function bindSave() {
     shot = { frame: 'head', back: '' };
     list.unshift({ b: encode(), t: takePicture(96).toDataURL() });
     shot = kept;
-    try { localStorage.setItem('osrs-character-builds', JSON.stringify(list.slice(0, 40))); toast('Saved on this device'); }
+    try { localStorage.setItem('osrs-character-builds', JSON.stringify(list.slice(0, MOST_SAVED))); toast('Saved on this device'); }
     catch { toast("This browser isn't letting the page save. Copy the link instead."); }
     paintSaved();
   };
+  $('backup').onclick = $('moving-backup').onclick = backUp;
+  $('restore').onclick = () => $('backup-file').click();
+  $('backup-file').onchange = async e => {
+    const file = e.target.files[0];
+    e.target.value = ''; // So the same file can be picked again
+    if (file) loadBackup(file);
+  };
+}
+
+/* ------------------------------------------------------------ Backups */
+/* A browser keeps saved characters for one web address only, so a file carries
+   them to another address, browser or device. */
+const MOST_SAVED = 40;
+const codes = list => list.map(s => s.b).join();
+function backUp() {
+  const list = savedBuilds();
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ builds: list })], { type: 'application/json' }));
+  el('a', { href: url, download: 'osrs-characters.json' }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  try { localStorage.setItem('osrs-character-backup', codes(list)); } catch { /* The reminder just stays */ }
+  toast(`Backed up ${list.length} character${list.length === 1 ? '' : 's'}`);
+  paintSaved();
+}
+async function loadBackup(file) {
+  let found;
+  try { found = JSON.parse(await file.text()).builds; } catch { /* Handled below */ }
+  // Anyone can make a file, so take only what this page would have saved.
+  found = (Array.isArray(found) ? found : []).filter(s => typeof s?.b === 'string' && typeof s.t === 'string' && /^[\w.-]{1,600}$/.test(s.b) && /^data:image\/png;base64,[\w+/=]{1,100000}$/.test(s.t));
+  if (!found.length) return toast("That file isn't a character backup");
+  const list = savedBuilds(), had = new Set(list.map(s => s.b));
+  const fresh = found.filter(s => !had.has(s.b) && had.add(s.b)).map(({ b, t }) => ({ b, t }));
+  const room = Math.max(0, MOST_SAVED - list.length), added = Math.min(fresh.length, room);
+  try { localStorage.setItem('osrs-character-builds', JSON.stringify([...list, ...fresh.slice(0, room)])); }
+  catch { return toast("This browser isn't letting the page save"); }
+  paintSaved();
+  toast(!fresh.length ? 'You already have all of those' : added < fresh.length ? `Added ${added} of ${fresh.length}. You can keep ${MOST_SAVED}, so delete some to add the rest.` : `Added ${added} character${added === 1 ? '' : 's'}`);
+}
+/* The old address forwards to the new one after the move, so this is the last
+   chance to back up there. It stays until every saved character is backed up. */
+function paintMoving(list) {
+  let done = '';
+  try { done = localStorage.getItem('osrs-character-backup'); } catch { /* Not backed up */ }
+  $('moving').hidden = !location.hostname.endsWith('.github.io') || !list.length || done === codes(list);
 }
 function savedBuilds() {
   try { const l = JSON.parse(localStorage.getItem('osrs-character-builds')); return Array.isArray(l) ? l : []; } catch { return []; }
@@ -470,6 +513,8 @@ function paintResults() {
   if (found.length > limit) $('results').append(el('button', { className: 'stone more', textContent: 'Show more', onclick: () => { limit += 180; paintResults(); } }));
 }
 function paintSaved() {
+  $('backup').disabled = !savedBuilds().length;
+  paintMoving(savedBuilds());
   $('saved').replaceChildren(...savedBuilds().map((s, i) => {
     const open = el('button', { className: 'build', onclick: () => { decode(s.b); changed(); } }, el('img', { src: s.t, alt: '' }));
     open.setAttribute('aria-label', `Open saved character ${i + 1}`);
